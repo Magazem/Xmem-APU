@@ -1,0 +1,29 @@
+Port E71 (shader efficiency), 2026-12-03. RADV (xmem's Mesa 26.3.1, deps/mesa): env RADV_PORT_VEC_ROBUST=1 drops UBO/SSBO
+from the load/store vectorizer's robust_modes. vkd3d requires robustBufferAccess2, so every title pipeline has
+storage/uniform_robustness2 in its key and NIR's check_for_robustness refuses to merge 4-byte-aligned loads: the console's
+buffer_load_dwordx4 arrives at ACO as four buffer_load_b32 (and scalar x4 loads as four s_buffer_load_b32 + an s_add each).
+Docs/research/2026-12-03-shader-efficiency.md. Default off. Not in the shader key: build-id stays (build like
+stepB/e67/e67-radv-build.sh); only pipelines compiled while it is set change, so A/B = targeted recompile (note section 3).
+Desk-written, not built or run yet. Apply: cd xmem && patch -p1 < this file.
+--- a/src/amd/vulkan/radv_pipeline.c	2026-12-03 08:13:07.536435129 +0100
++++ b/src/amd/vulkan/radv_pipeline.c	2026-12-03 08:13:19.728345948 +0100
+@@ -299,10 +299,17 @@
+       .has_shared2_amd = false,
+    };
+ 
+-   if (stage->key.uniform_robustness2)
++   /* Port E71: RADV_PORT_VEC_ROBUST=1 lets the vectorizer merge UBO/SSBO loads under robustness2. Buffer
++    * descriptors range-check raw buffers per dword (OOB_SELECT_RAW), so a merged load only differs where the
++    * 32-bit offset wraps. Not in the shader key: only pipelines compiled with it set are affected.
++    */
++   const char *port_vec_robust = getenv("RADV_PORT_VEC_ROBUST");
++   const bool port_vec = port_vec_robust && port_vec_robust[0] == '1';
++
++   if (stage->key.uniform_robustness2 && !port_vec)
+       vectorize_opts.robust_modes |= nir_var_mem_ubo;
+ 
+-   if (stage->key.storage_robustness2)
++   if (stage->key.storage_robustness2 && !port_vec)
+       vectorize_opts.robust_modes |= nir_var_mem_ssbo;
+ 
+    bool constant_fold_for_push_const = false;

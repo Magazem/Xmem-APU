@@ -1,0 +1,750 @@
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e161fg/crates/victory-gpu/src/framegen/carmask.rs xmem-e163fgb/crates/victory-gpu/src/framegen/carmask.rs
+--- xmem-e161fg/crates/victory-gpu/src/framegen/carmask.rs	1970-01-01 01:00:00.000000000 +0100
++++ xmem-e163fgb/crates/victory-gpu/src/framegen/carmask.rs	2026-12-10 11:50:01.242146816 +0100
+@@ -0,0 +1,687 @@
++//! Port E162: the frame generation car mask (direct mode only).
++//!
++//! While the player sits in a car, the generated frame G gets the real frame S (shown right after
++//! G) blended in over a soft ellipse around the car, so the car's edges are not interpolated and
++//! leave no trail. Like Cyberpunk's "FrameGen Ghosting Fix" (soft masks on the car, vehicle only),
++//! but drawn here: real -> generated over a feather band, no hard seam.
++//!
++//! `VICTORY_PORT_FG_CARMASK`:
++//! - `find` (or `find:near_m,floor_px,sigmas,feather[,ground[,move_px]]]`): the ellipse follows the car. Compute passes over the frame's own
++//!   depth and motion vectors (the ones the generator gets) take the pixels nearer than `near_m` metres that move less than
++//!   0.3 x the frame's mean motion (at least `floor_px` render pixels): the chase camera keeps the car nearly still on screen
++//!   while the road around it moves. E163: samples whose depth grows upward on screen like a floor (relative change over
++//!   2 grid steps > `ground`, both above and below) are left out: the car (or the player) stands up, the road beside it lies
++//!   down; `ground` 0 = no such test (v7). E163 v9: no mask while the frame's mean motion is under `move_px` render
++//!   pixels (a car stuck against a wall: the wall is near and still; little motion leaves little trail anyway); 0 = off. An ellipse is fitted to them (mean +- `sigmas` sd, refitted once within 1.5 sd), all on
++//!   the card, no read back in the frame. A still scene (> 85 % of the samples still) gets no mask: nothing moves, nothing trails.
++//! - `1` (default fixed shape) or `cx,cy,rx,ry,feather` (fractions of the picture): a fixed ellipse.
++//!
++//! `VICTORY_PORT_FG_CARMASK_DEBUG=1` tints the mask so captures show where it is (and, with `find`,
++//! logs the found pixels every ~4 s). In a car = the seat reader `victory_hle::vehicle` registers
++//! (KB/M controls, build 1.0.2.1); without it the mask stays off. Unset: nothing is recorded.
++
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::{Mutex, OnceLock};
++
++use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
++use windows::Win32::Graphics::Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob};
++use windows::Win32::Graphics::Direct3D12::*;
++use windows::Win32::Graphics::Dxgi::Common::*;
++use windows::core::{PCSTR, s};
++
++use crate::host::{Host, HostList, transition};
++
++const SOURCE: &str = r#"
++#define RS "RootConstants(num32BitConstants=24, b0), DescriptorTable(SRV(t0, numDescriptors=4), UAV(u0))"
++cbuffer C : register(b0) {
++    float4 rect;     // the picture in the display, pixels
++    float4 shape;    // fixed ellipse: cx, cy, rx, ry (fractions of the picture)
++    float4 look;     // feather, tint, follow, sigmas
++    float4 find_;    // near depth, still floor^2 (render px^2), inverted depth, grid step
++    float4 grid;     // render width, height, fewest found samples, most still samples (a still scene has no trail)
++    float4 mscale;   // motion vector scale x, y; z = ground threshold, w = least mean motion, render px (E163, 0 = off)
++};
++Texture2D<float4> real_ : register(t0);
++Texture2D<float> depth_ : register(t1);
++Texture2D<float2> motion_ : register(t2);
++ByteAddressBuffer found_ : register(t3);
++RWByteAddressBuffer stats : register(u0);
++[RootSignature(RS)]
++[numthreads(1, 1, 1)]
++void clear(uint3 id : SV_DispatchThreadID) {
++    for (uint k = 0; k < 128; k += 16) stats.Store4(k, uint4(0, 0, 0, 0));
++}
++// Layout: pass 1 (find) at 0..20 = count, x, y, x^2, y^2; 24 still count; 40/44 = sum |m| (1/16 px, capped at 64 px) and
++// samples (measure pass); debug 20 near, 28 near + still but lying like a floor (E163), 32 sum depth (1e-4), 36 sky;
++// pass 2 (refine) at 64..80.
++bool sample(uint2 id, out float d, out float2 m) {
++    uint step = (uint)find_.w;
++    uint2 p = id * step + step / 2;
++    d = 0; m = 0;
++    if (p.x >= (uint)grid.x || p.y >= (uint)grid.y) return false;
++    d = depth_.Load(int3(p, 0));
++    m = motion_.Load(int3(p, 0)) * mscale.xy;
++    return true;
++}
++[RootSignature(RS)]
++[numthreads(8, 8, 1)]
++void measure(uint3 id : SV_DispatchThreadID) {
++    float d; float2 m;
++    if (!sample(id.xy, d, m)) return;
++    uint was;
++    stats.InterlockedAdd(40, (uint)(min(length(m), 64) * 16), was);
++    stats.InterlockedAdd(44, 1, was);
++    if (look.y > 0.5) {
++        bool near_ = find_.z > 0.5 ? d > find_.x : d < find_.x;
++        stats.InterlockedAdd(20, near_ ? 1 : 0, was);
++        stats.InterlockedAdd(32, (uint)(saturate(d) * 10000), was);
++        stats.InterlockedAdd(36, (d == 0 || d == 1) ? 1 : 0, was);
++    }
++}
++// Still = moving less than 0.3 x the frame's mean motion (at least find_.y = floor^2): the chase camera keeps the car (or the
++// player) nearly still on screen while the ground around it moves, at any speed. A still scene: everything still -> gate off.
++// E163: a floor seen from above: its view depth grows upward on screen (relative change ~ k / rows below the horizon), an
++// upright surface keeps it. Device depth here ~ 1 / view depth (reversed: d, else 1 - d), so the ratio of two is the ratio
++// of the depths. Floor = both neighbours (k = 2 grid steps above and below) differ by more than mscale.z.
++bool floor_(uint2 id, float d) {
++    if (mscale.z <= 0) return false;
++    uint k = 2 * (uint)find_.w;
++    uint2 p = id * (uint)find_.w + (uint)find_.w / 2;
++    if (p.y < k || p.y + k >= (uint)grid.y) return false;
++    float up = depth_.Load(int3(p.x, p.y - k, 0)), down = depth_.Load(int3(p.x, p.y + k, 0));
++    float l = find_.z > 0.5 ? d : 1 - d;
++    float lu = find_.z > 0.5 ? up : 1 - up, ld = find_.z > 0.5 ? down : 1 - down;
++    // Farther above (l / lu > 1) and nearer below (ld / l > 1), both by more than the threshold.
++    return l > mscale.z * lu + lu && ld > mscale.z * l + l;
++}
++bool car(uint2 id, bool count_floor, out bool still) {
++    float d; float2 m;
++    still = false;
++    if (!sample(id.xy, d, m)) return false;
++    float mean = stats.Load(40) / 16.0 / max(stats.Load(44), 1);
++    bool near_ = find_.z > 0.5 ? d > find_.x : d < find_.x;
++    still = dot(m, m) <= max(find_.y, 0.09 * mean * mean);
++    if (near_ && still && floor_(id, d)) {
++        uint was;
++        if (count_floor) stats.InterlockedAdd(28, 1, was);
++        return false;
++    }
++    return near_ && still;
++}
++void add(uint at, uint2 id) {
++    uint was;
++    stats.InterlockedAdd(at, 1, was);
++    stats.InterlockedAdd(at + 4, id.x, was);
++    stats.InterlockedAdd(at + 8, id.y, was);
++    stats.InterlockedAdd(at + 12, id.x * id.x, was);
++    stats.InterlockedAdd(at + 16, id.y * id.y, was);
++}
++void fit(uint4 s, uint syy, out float2 mean, out float2 sd) {
++    float n = max(s.x, 1);
++    mean = float2(s.y, s.z) / n;
++    sd = sqrt(max(float2(s.w, syy) / n - mean * mean, 0));
++}
++[RootSignature(RS)]
++[numthreads(8, 8, 1)]
++void find(uint3 id : SV_DispatchThreadID) {
++    bool still;
++    bool hit = car(id.xy, true, still);
++    uint was;
++    if (still) stats.InterlockedAdd(24, 1, was);
++    if (hit) add(0, id.xy);
++}
++// Pass 2: only the pass-1 samples within 1.5 sd of their mean (drops stray near, still pixels).
++[RootSignature(RS)]
++[numthreads(8, 8, 1)]
++void refine(uint3 id : SV_DispatchThreadID) {
++    float2 mean, sd;
++    fit(stats.Load4(0), stats.Load(16), mean, sd);
++    bool still;
++    if (car(id.xy, false, still) && all(abs(float2(id.xy) - mean) <= 1.5 * sd + 1)) add(64, id.xy);
++}
++[RootSignature(RS)]
++float4 vs(uint id : SV_VertexID) : SV_Position {
++    float2 uv = float2((id << 1) & 2, id & 2);
++    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
++}
++[RootSignature(RS)]
++float4 ps(float4 at : SV_Position) : SV_Target {
++    float2 u = (at.xy - rect.xy) / rect.zw;
++    float4 sh = shape;
++    if (look.z > 0.5) {
++        uint4 s = found_.Load4(64);
++        if (found_.Load(0) < grid.z || found_.Load(24) > grid.w || s.x < 0.5 * grid.z) discard;
++        if (found_.Load(40) / 16.0 / max(found_.Load(44), 1) < mscale.w) discard;
++        float2 mean, sd;
++        fit(s, found_.Load(80), mean, sd);
++        float2 g = find_.w / grid.xy;
++        sh.xy = (mean + 0.5) * g;
++        sh.zw = max(look.w * sd * g, 0.03);
++    }
++    float d = length((u - sh.xy) / sh.zw);
++    float a = 1 - smoothstep(1 - look.x, 1, d);
++    if (a <= 0) discard;
++    float3 c = real_.Load(int3(at.xy, 0)).rgb;
++    c = lerp(c, float3(1, 0, 1), 0.4 * look.y);
++    return float4(c, a);
++}
++"#;
++
++/// Chase view, car from behind [E162 note s.5; dbg leg: fits only that view].
++const DEFAULT_SHAPE: [f32; 5] = [0.50, 0.78, 0.27, 0.30, 0.4];
++/// `find` defaults: nearer than 10 m, still = under 0.3 x the frame's mean motion and at least 1.5 render px, 2.2 sigmas,
++/// feather 0.4, floor test 0.006 (E163: a floor 1,300 render rows below the horizon still changes 8/1300 over 8 rows),
++/// least mean motion 2.5 render px (E163 drive legs: stuck 0.0-1.7, driving 3.9-53).
++const DEFAULT_FIND: [f32; 6] = [10.0, 1.5, 2.2, 0.4, 0.006, 2.5];
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Mode {
++    Fixed([f32; 5]),
++    Find([f32; 6]),
++}
++
++static IN_CAR: OnceLock<fn() -> bool> = OnceLock::new();
++
++/// Registered by the seat reader: true while the player sits in a car with the gameplay camera.
++pub fn set_in_car_probe(probe: fn() -> bool) {
++    let _ = IN_CAR.set(probe);
++}
++
++fn numbers<const N: usize>(text: &str) -> Option<[f32; N]> {
++    let v: Vec<f32> = text.split(',').map(|s| s.trim().parse().ok()).collect::<Option<_>>()?;
++    v.try_into().ok()
++}
++
++fn parse(text: &str) -> Option<Mode> {
++    let text = text.trim();
++    if text == "1" {
++        return Some(Mode::Fixed(DEFAULT_SHAPE));
++    }
++    if text == "find" {
++        return Some(Mode::Find(DEFAULT_FIND));
++    }
++    if let Some(rest) = text.strip_prefix("find:") {
++        // E163: optional 5th and 6th numbers = the floor test and the least mean motion (0 = off: v7 is `,0,0`).
++        let given: Vec<f32> = rest.split(',').map(|s| s.trim().parse().ok()).collect::<Option<_>>()?;
++        if !(4..=6).contains(&given.len()) {
++            return None;
++        }
++        let mut f = DEFAULT_FIND;
++        f[..given.len()].copy_from_slice(&given);
++        let ok = f[0] > 0.0 && f[1] > 0.0 && f[2] > 0.0 && (0.0..=1.0).contains(&f[3]) && f[4] >= 0.0 && f[5] >= 0.0;
++        return ok.then_some(Mode::Find(f));
++    }
++    let shape: [f32; 5] = numbers(text)?;
++    let ok = shape.iter().all(|f| (0.0..=1.0).contains(f)) && shape[2] > 0.0 && shape[3] > 0.0;
++    ok.then_some(Mode::Fixed(shape))
++}
++
++fn mode() -> Option<Mode> {
++    static MODE: OnceLock<Option<Mode>> = OnceLock::new();
++    *MODE.get_or_init(|| {
++        let text = std::env::var("VICTORY_PORT_FG_CARMASK").ok().filter(|t| t.trim() != "0")?;
++        let parsed = parse(&text);
++        match parsed {
++            Some(m) => tracing::info!(mode = ?m, seat_reader = IN_CAR.get().is_some(), "E162 frame generation car mask: real frame blended over a soft ellipse while in a car"),
++            None => tracing::warn!(%text, "E162 VICTORY_PORT_FG_CARMASK wants 1, find[:near_m,floor_px,sigmas,feather[,ground[,move_px]]] or cx,cy,rx,ry,feather; no car mask"),
++        }
++        parsed
++    })
++}
++
++fn in_car() -> bool {
++    static LAST: AtomicBool = AtomicBool::new(false);
++    // Test only: `VICTORY_PORT_FG_CARMASK_FORCE=1` treats on foot as in a car (the chase camera follows the player the same way).
++    static FORCE: OnceLock<bool> = OnceLock::new();
++    let force = *FORCE.get_or_init(|| std::env::var_os("VICTORY_PORT_FG_CARMASK_FORCE").is_some_and(|v| v == "1"));
++    let now = force || IN_CAR.get().is_some_and(|probe| probe());
++    if LAST.swap(now, Ordering::Relaxed) != now {
++        tracing::info!(in_car = now, "E162 car mask");
++    }
++    now
++}
++
++fn debug() -> bool {
++    static DEBUG: OnceLock<bool> = OnceLock::new();
++    *DEBUG.get_or_init(|| std::env::var_os("VICTORY_PORT_FG_CARMASK_DEBUG").is_some_and(|v| v == "1"))
++}
++
++/// A shader-readable view format for a depth or motion copy (typeless or depth formats).
++fn read_format(f: DXGI_FORMAT) -> DXGI_FORMAT {
++    match f {
++        DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_D32_FLOAT => DXGI_FORMAT_R32_FLOAT,
++        DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_D32_FLOAT_S8X24_UINT => DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
++        DXGI_FORMAT_R24G8_TYPELESS | DXGI_FORMAT_D24_UNORM_S8_UINT => DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
++        DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_D16_UNORM => DXGI_FORMAT_R16_UNORM,
++        DXGI_FORMAT_R16G16_TYPELESS => DXGI_FORMAT_R16G16_FLOAT,
++        DXGI_FORMAT_R32G32_TYPELESS => DXGI_FORMAT_R32G32_FLOAT,
++        f => f,
++    }
++}
++
++/// The device depth of a point `metres` away: (threshold, inverted). `camera` = near, far (either
++/// order), fov, metres per unit; `flags` = the upscale's creation flags (8 inverted, 16 infinite).
++fn near_depth(camera: [f32; 4], flags: u32, metres: f32) -> (f32, bool) {
++    let (n, f) = (camera[0].min(camera[1]).max(1e-4), camera[0].max(camera[1]));
++    let z = metres / if camera[3] > 0.0 { camera[3] } else { 1.0 };
++    let (inverted, infinite) = (flags & 8 != 0, flags & 16 != 0 || f <= n);
++    let d = match (inverted, infinite) {
++        (true, true) => n / z,
++        (true, false) => n * (f - z) / (z * (f - n)),
++        (false, true) => 1.0 - n / z,
++        (false, false) => f * (z - n) / (z * (f - n)),
++    };
++    (d, inverted)
++}
++
++struct Slot {
++    views: ID3D12DescriptorHeap,
++    stats: ID3D12Resource,
++    back: ID3D12Resource,
++}
++
++struct Pass {
++    root: ID3D12RootSignature,
++    pso: ID3D12PipelineState,
++    clear: ID3D12PipelineState,
++    measure: ID3D12PipelineState,
++    find: ID3D12PipelineState,
++    refine: ID3D12PipelineState,
++    step: u32,
++    /// One per presenter list slot (`ahead` index), reused only when that list is done.
++    slots: Vec<Slot>,
++}
++// SAFETY: D3D12 objects are free-threaded.
++unsafe impl Send for Pass {}
++
++fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
++    let mut code: Option<ID3DBlob> = None;
++    let mut errors: Option<ID3DBlob> = None;
++    // SAFETY: the source and names live through the call; the out pointers are ours.
++    let made = unsafe {
++        D3DCompile(SOURCE.as_ptr().cast(), SOURCE.len(), s!("carmask"), None, None, entry, target, 0, 0, &mut code, Some(&mut errors))
++    };
++    if let (Err(e), Some(text)) = (&made, &errors) {
++        // SAFETY: the compiler's own message blob.
++        let text = unsafe { std::slice::from_raw_parts(text.GetBufferPointer().cast::<u8>(), text.GetBufferSize()) };
++        tracing::warn!(error = %e, text = %String::from_utf8_lossy(text), "E162 car mask: shader not compiled");
++    }
++    made?;
++    code.ok_or_else(windows::core::Error::empty)
++}
++
++fn buffer(device: &ID3D12Device, heap: D3D12_HEAP_TYPE, flags: D3D12_RESOURCE_FLAGS, state: D3D12_RESOURCE_STATES) -> windows::core::Result<ID3D12Resource> {
++    let mut made: Option<ID3D12Resource> = None;
++    // SAFETY: plain resource creation on our device.
++    unsafe {
++        device.CreateCommittedResource(
++            &D3D12_HEAP_PROPERTIES { Type: heap, ..Default::default() },
++            D3D12_HEAP_FLAG_NONE,
++            &D3D12_RESOURCE_DESC {
++                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
++                Alignment: 0,
++                Width: 256,
++                Height: 1,
++                DepthOrArraySize: 1,
++                MipLevels: 1,
++                Format: DXGI_FORMAT_UNKNOWN,
++                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
++                Flags: flags,
++            },
++            state,
++            None,
++            &mut made,
++        )?;
++    }
++    made.ok_or_else(windows::core::Error::empty)
++}
++
++impl Pass {
++    fn new(device: &ID3D12Device) -> windows::core::Result<Self> {
++        let (vs, ps) = (compile(s!("vs"), s!("vs_5_1"))?, compile(s!("ps"), s!("ps_5_1"))?);
++        let (clear, find) = (compile(s!("clear"), s!("cs_5_1"))?, compile(s!("find"), s!("cs_5_1"))?);
++        let (measure, refine) = (compile(s!("measure"), s!("cs_5_1"))?, compile(s!("refine"), s!("cs_5_1"))?);
++        // SAFETY: the blobs' own bytes, alive through the calls.
++        unsafe {
++            let bytes = |b: &ID3DBlob| std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize());
++            let code = |b: &ID3DBlob| D3D12_SHADER_BYTECODE { pShaderBytecode: b.GetBufferPointer(), BytecodeLength: b.GetBufferSize() };
++            let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes(&vs))?;
++            let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
++                pRootSignature: std::mem::transmute_copy(&root),
++                VS: code(&vs),
++                PS: code(&ps),
++                SampleMask: u32::MAX,
++                RasterizerState: D3D12_RASTERIZER_DESC {
++                    FillMode: D3D12_FILL_MODE_SOLID,
++                    CullMode: D3D12_CULL_MODE_NONE,
++                    ..Default::default()
++                },
++                PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
++                NumRenderTargets: 1,
++                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++                ..Default::default()
++            };
++            desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
++            // G = S * a + G * (1 - a); G's alpha is kept.
++            desc.BlendState.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
++                BlendEnable: true.into(),
++                SrcBlend: D3D12_BLEND_SRC_ALPHA,
++                DestBlend: D3D12_BLEND_INV_SRC_ALPHA,
++                BlendOp: D3D12_BLEND_OP_ADD,
++                SrcBlendAlpha: D3D12_BLEND_ZERO,
++                DestBlendAlpha: D3D12_BLEND_ONE,
++                BlendOpAlpha: D3D12_BLEND_OP_ADD,
++                RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
++                ..Default::default()
++            };
++            let pso = device.CreateGraphicsPipelineState(&desc)?;
++            let compute = |cs: &ID3DBlob| {
++                device.CreateComputePipelineState::<ID3D12PipelineState>(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
++                    pRootSignature: std::mem::transmute_copy(&root),
++                    CS: code(cs),
++                    ..Default::default()
++                })
++            };
++            let (clear, find, refine) = (compute(&clear)?, compute(&find)?, compute(&refine)?);
++            let measure = compute(&measure)?;
++            let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
++            Ok(Pass { root, pso, clear, measure, find, refine, step, slots: Vec::new() })
++        }
++    }
++
++    fn slot(&mut self, device: &ID3D12Device, i: usize) -> windows::core::Result<&Slot> {
++        while self.slots.len() <= i {
++            // SAFETY: plain object creation on our device.
++            let views = unsafe {
++                device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&D3D12_DESCRIPTOR_HEAP_DESC {
++                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
++                    NumDescriptors: 5,
++                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
++                    NodeMask: 0,
++                })?
++            };
++            let stats = buffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)?;
++            let back = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST)?;
++            self.slots.push(Slot { views, stats, back });
++        }
++        Ok(&self.slots[i])
++    }
++}
++
++fn texture_view(format: DXGI_FORMAT) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
++    D3D12_SHADER_RESOURCE_VIEW_DESC {
++        Format: format,
++        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
++        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
++        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() } },
++    }
++}
++
++fn uav_barrier(r: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
++    D3D12_RESOURCE_BARRIER {
++        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
++        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
++        Anonymous: D3D12_RESOURCE_BARRIER_0 {
++            // SAFETY: a borrowed pointer; the barrier never releases it.
++            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: unsafe { std::mem::transmute_copy(r) } }),
++        },
++    }
++}
++
++/// With `find` and the debug switch: the found samples of the frame this slot recorded last time
++/// (its list has run), about every 4 s; centre and spread as fractions of the picture.
++fn log_found(slot: &Slot, cells: [u32; 2]) {
++    static N: AtomicU64 = AtomicU64::new(0);
++    if N.fetch_add(1, Ordering::Relaxed) % 64 != 63 {
++        return;
++    }
++    let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
++    // SAFETY: a read-back buffer no list in flight writes (the slot's list has run); 84 bytes read.
++    let s = unsafe {
++        if slot.back.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 84 }), Some(&mut ptr)).is_err() || ptr.is_null() {
++            return;
++        }
++        let s = std::slice::from_raw_parts(ptr.cast::<u32>(), 21).to_vec();
++        slot.back.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
++        s
++    };
++    let n = f64::from(s[16].max(1));
++    let mean = [f64::from(s[17]) / n, f64::from(s[18]) / n];
++    let sd = [(f64::from(s[19]) / n - mean[0] * mean[0]).max(0.0).sqrt(), (f64::from(s[20]) / n - mean[1] * mean[1]).max(0.0).sqrt()];
++    let frac = |v: f64, k: usize| (v * 1000.0 / f64::from(cells[k])).round() / 1000.0;
++    tracing::info!(
++        found = s[0],
++        kept = s[16],
++        of = cells[0] * cells[1],
++        centre = ?[frac(mean[0] + 0.5, 0), frac(mean[1] + 0.5, 1)],
++        sd = ?[frac(sd[0], 0), frac(sd[1], 1)],
++        near = s[5],
++        still = s[6],
++        floor = s[7],
++        mean_motion_px = (f64::from(s[10]) / 16.0 / f64::from(s[11].max(1)) * 100.0).round() / 100.0,
++        mean_depth = (f64::from(s[8]) / 10000.0 / f64::from(cells[0] * cells[1]) * 10000.0).round() / 10000.0,
++        sky = s[9],
++        "E162 car mask found (fractions of the picture)"
++    );
++}
++
++/// After the generator wrote `generated` (G) from `scene` (S): blends S over G inside the car
++/// ellipse. Both are in `ALL_SHADER_RESOURCE` before and after. `slot` = the presenter list's
++/// `ahead` index; `rect` = the picture in the display (left, top, width, height). `fg` holds the
++/// frame's depth and motion copies (non-pixel shader readable since its prepare).
++pub(crate) fn apply(
++    host: &Host,
++    copy: &HostList,
++    slot: usize,
++    fg: &super::Presentation,
++    scene: &ID3D12Resource,
++    generated: &ID3D12Resource,
++    rect: [u32; 4],
++) {
++    let Some(mode) = mode() else {
++        return;
++    };
++    if !in_car() {
++        return;
++    }
++    static PASS: Mutex<Option<Pass>> = Mutex::new(None);
++    static FAILED: AtomicBool = AtomicBool::new(false);
++    if FAILED.load(Ordering::Relaxed) {
++        return;
++    }
++    let fail = |what: &str, e: windows::core::Error| {
++        tracing::warn!(error = %e, what, "E162 car mask: off for this run");
++        FAILED.store(true, Ordering::Relaxed);
++    };
++    let mut pass = PASS.lock().unwrap_or_else(|p| p.into_inner());
++    if pass.is_none() {
++        match Pass::new(&host.device) {
++            Ok(p) => *pass = Some(p),
++            Err(e) => return fail("pass", e),
++        }
++    }
++    let Some(pass) = pass.as_mut() else { return };
++    let (l, t, w, h) = (rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32);
++    let inputs = match mode {
++        Mode::Find(_) => match fg.held.as_ref() {
++            Some(i) => Some(i),
++            None => return,
++        },
++        Mode::Fixed(_) => None,
++    };
++    let (root, pso, clear, find, refine, step) =
++        (pass.root.clone(), pass.pso.clone(), pass.clear.clone(), pass.find.clone(), pass.refine.clone(), pass.step as usize);
++    let measure = pass.measure.clone();
++    let s = match pass.slot(&host.device, slot) {
++        Ok(s) => s,
++        Err(e) => return fail("slot", e),
++    };
++    let mut c = [0f32; 24];
++    c[..4].copy_from_slice(&[l, t, w, h]);
++    c[9] = f32::from(u8::from(debug()));
++    let scissor = |x0: f32, y0: f32, x1: f32, y1: f32| windows::Win32::Foundation::RECT {
++        left: (l + x0.clamp(0.0, 1.0) * w) as i32,
++        top: (t + y0.clamp(0.0, 1.0) * h) as i32,
++        right: (l + x1.clamp(0.0, 1.0) * w) as i32,
++        bottom: (t + y1.clamp(0.0, 1.0) * h) as i32,
++    };
++    let mut groups = [0u32; 2];
++    let area = match mode {
++        Mode::Fixed([cx, cy, rx, ry, feather]) => {
++            c[4..8].copy_from_slice(&[cx, cy, rx, ry]);
++            c[8] = feather.max(1e-3);
++            scissor(cx - rx, cy - ry, cx + rx, cy + ry)
++        }
++        Mode::Find([near_m, floor_px, sigmas, feather, ground, move_px]) => {
++            let input = inputs.expect("find has inputs");
++            let render = input.frame.render;
++            // At most 240 cells a side, so the sums of squares stay inside u32.
++            let grid_step = render[0].max(render[1]).div_ceil(240).max(1);
++            let cells = render.map(|r| r.div_ceil(grid_step));
++            groups = cells.map(|n| n.div_ceil(8));
++            let (near, inverted) = near_depth(input.frame.camera, input.frame.flags, near_m);
++            let samples = (cells[0] * cells[1]) as f32;
++            c[8] = feather.max(1e-3);
++            c[10] = 1.0;
++            c[11] = sigmas;
++            c[12..16].copy_from_slice(&[near, floor_px * floor_px, f32::from(u8::from(inverted)), grid_step as f32]);
++            // Fewer than 0.5 % of the samples found: no car; more than 85 % still: nothing moves, nothing trails.
++            c[16..20].copy_from_slice(&[render[0] as f32, render[1] as f32, samples * 0.005, samples * 0.85]);
++            c[20..22].copy_from_slice(&input.frame.motion_scale);
++            c[22] = ground;
++            c[23] = move_px;
++            static ONCE: std::sync::Once = std::sync::Once::new();
++            ONCE.call_once(|| {
++                // SAFETY: live textures.
++                let (dd, md) = unsafe { (input.depth.texture.GetDesc(), input.motion.texture.GetDesc()) };
++                tracing::info!(
++                    ?render, grid_step, ?cells, near_depth = near, inverted, camera = ?input.frame.camera, flags = input.frame.flags,
++                    depth = ?(dd.Width, dd.Height, dd.Format.0), motion = ?(md.Width, md.Height, md.Format.0), motion_scale = ?input.frame.motion_scale,
++                    "E162 car mask: finding the car in depth + motion"
++                );
++            });
++            if debug() {
++                log_found(s, cells);
++            }
++            scissor(0.0, 0.0, 1.0, 1.0)
++        }
++    };
++    if area.right <= area.left || area.bottom <= area.top {
++        return;
++    }
++    // SAFETY: an open list; S, G and the inputs live through it (the caller and `fg` keep them); the
++    // slot's heap and buffers are only rewritten when that slot's list is recorded again, after it ran.
++    unsafe {
++        let device = &host.device;
++        let cpu = s.views.GetCPUDescriptorHandleForHeapStart();
++        let at = |k: usize| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + k * step };
++        device.CreateShaderResourceView(Some(scene), Some(&texture_view(DXGI_FORMAT_R8G8B8A8_UNORM)), at(0));
++        match inputs {
++            Some(input) => {
++                let (depth, motion) = (&input.depth.texture, &input.motion.texture);
++                device.CreateShaderResourceView(Some(depth), Some(&texture_view(read_format(depth.GetDesc().Format))), at(1));
++                device.CreateShaderResourceView(Some(motion), Some(&texture_view(read_format(motion.GetDesc().Format))), at(2));
++            }
++            None => {
++                device.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&texture_view(DXGI_FORMAT_R32_FLOAT)), at(1));
++                device.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&texture_view(DXGI_FORMAT_R16G16_FLOAT)), at(2));
++            }
++        }
++        device.CreateShaderResourceView(
++            Some(&s.stats),
++            Some(&D3D12_SHADER_RESOURCE_VIEW_DESC {
++                Format: DXGI_FORMAT_R32_TYPELESS,
++                ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
++                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
++                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
++                    Buffer: D3D12_BUFFER_SRV { FirstElement: 0, NumElements: 64, StructureByteStride: 0, Flags: D3D12_BUFFER_SRV_FLAG_RAW },
++                },
++            }),
++            at(3),
++        );
++        device.CreateUnorderedAccessView(
++            Some(&s.stats),
++            None::<&ID3D12Resource>,
++            Some(&D3D12_UNORDERED_ACCESS_VIEW_DESC {
++                Format: DXGI_FORMAT_R32_TYPELESS,
++                ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
++                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
++                    Buffer: D3D12_BUFFER_UAV { FirstElement: 0, NumElements: 64, StructureByteStride: 0, CounterOffsetInBytes: 0, Flags: D3D12_BUFFER_UAV_FLAG_RAW },
++                },
++            }),
++            at(4),
++        );
++        let gpu = s.views.GetGPUDescriptorHandleForHeapStart();
++        let list = &copy.list;
++        let (read, target, uav) = (D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
++        list.SetDescriptorHeaps(&[Some(s.views.clone())]);
++        let found = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++        if inputs.is_some() {
++            list.SetComputeRootSignature(&root);
++            list.SetComputeRoot32BitConstants(0, 24, c.as_ptr().cast(), 0);
++            list.SetComputeRootDescriptorTable(1, gpu);
++            list.SetPipelineState(&clear);
++            list.Dispatch(1, 1, 1);
++            list.ResourceBarrier(&[uav_barrier(&s.stats)]);
++            list.SetPipelineState(&measure);
++            list.Dispatch(groups[0], groups[1], 1);
++            list.ResourceBarrier(&[uav_barrier(&s.stats)]);
++            list.SetPipelineState(&find);
++            list.Dispatch(groups[0], groups[1], 1);
++            list.ResourceBarrier(&[uav_barrier(&s.stats)]);
++            list.SetPipelineState(&refine);
++            list.Dispatch(groups[0], groups[1], 1);
++            list.ResourceBarrier(&[transition(&s.stats, uav, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
++            list.CopyBufferRegion(&s.back, 0, &s.stats, 0, 256);
++            list.ResourceBarrier(&[transition(&s.stats, D3D12_RESOURCE_STATE_COPY_SOURCE, found), transition(generated, read, target)]);
++        } else {
++            list.ResourceBarrier(&[transition(&s.stats, uav, found), transition(generated, read, target)]);
++        }
++        let rtv = host.rtv(Some(generated), None);
++        list.OMSetRenderTargets(1, Some(&rtv), false, None);
++        list.SetGraphicsRootSignature(&root);
++        list.SetPipelineState(&pso);
++        list.SetGraphicsRoot32BitConstants(0, 24, c.as_ptr().cast(), 0);
++        list.SetGraphicsRootDescriptorTable(1, gpu);
++        list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++        // The full display: SV_Position is then the display pixel, the same in S and G.
++        let desc = generated.GetDesc();
++        list.RSSetViewports(&[D3D12_VIEWPORT {
++            TopLeftX: 0.0,
++            TopLeftY: 0.0,
++            Width: desc.Width as f32,
++            Height: desc.Height as f32,
++            MinDepth: 0.0,
++            MaxDepth: 1.0,
++        }]);
++        list.RSSetScissorRects(&[area]);
++        list.DrawInstanced(3, 1, 0, 0);
++        list.ResourceBarrier(&[transition(generated, target, read), transition(&s.stats, found, uav)]);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{DEFAULT_FIND, DEFAULT_SHAPE, Mode, near_depth, parse};
++
++    #[test]
++    fn parses_the_modes() {
++        assert_eq!(parse("1"), Some(Mode::Fixed(DEFAULT_SHAPE)));
++        assert_eq!(parse("find"), Some(Mode::Find(DEFAULT_FIND)));
++        assert_eq!(parse("find:10,6,2,0.5"), Some(Mode::Find([10.0, 6.0, 2.0, 0.5, DEFAULT_FIND[4], DEFAULT_FIND[5]])));
++        assert_eq!(parse("find:10,6,2,0.5,0"), Some(Mode::Find([10.0, 6.0, 2.0, 0.5, 0.0, DEFAULT_FIND[5]])));
++        assert_eq!(parse("find:10,6,2,0.5,0,0"), Some(Mode::Find([10.0, 6.0, 2.0, 0.5, 0.0, 0.0])));
++        assert_eq!(parse("find:10,6,2,0.5,0,0,1"), None);
++        assert_eq!(parse("find:10,6,2"), None);
++        assert_eq!(parse("0.5,0.7,0.2,0.3,0.4"), Some(Mode::Fixed([0.5, 0.7, 0.2, 0.3, 0.4])));
++        assert_eq!(parse("0.5,0.7,0.2,0.3"), None);
++        assert_eq!(parse("0.5,0.7,0,0.3,0.4"), None);
++    }
++
++    #[test]
++    fn reversed_depth_of_twelve_metres() {
++        let (d, inverted) = near_depth([10000.0, 0.15, 0.47, 0.0], 0x29, 12.0);
++        assert!(inverted && (d - 0.0125).abs() < 1e-4, "{d}");
++    }
++}
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e161fg/crates/victory-gpu/src/framegen.rs xmem-e163fgb/crates/victory-gpu/src/framegen.rs
+--- xmem-e161fg/crates/victory-gpu/src/framegen.rs	2026-12-07 18:43:28.000000000 +0100
++++ xmem-e163fgb/crates/victory-gpu/src/framegen.rs	2026-12-10 11:50:01.243493107 +0100
+@@ -36,6 +36,7 @@
+ use crate::resource::HostTexture;
+ 
+ mod slot;
++pub(crate) mod carmask; // Port E162
+ pub(crate) use slot::Trigger;
+ 
+ const DLL: &str = "amd_fidelityfx_framegeneration_dx12.dll";
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e161fg/crates/victory-gpu/src/host.rs xmem-e163fgb/crates/victory-gpu/src/host.rs
+--- xmem-e161fg/crates/victory-gpu/src/host.rs	2026-12-07 11:44:12.000000000 +0100
++++ xmem-e163fgb/crates/victory-gpu/src/host.rs	2026-12-10 11:50:01.245146752 +0100
+@@ -8256,6 +8256,8 @@
+             return None;
+         }
+         fg.mark(self, copy, i, 3);
++        // Port E162: the car mask (VICTORY_PORT_FG_CARMASK): S blended over G around the car (found in fg's depth + motion).
++        crate::framegen::carmask::apply(self, copy, i, fg, &scene, &generated, rect);
+         panel.draw(
+             self,
+             copy,
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e161fg/crates/victory-gpu/src/lib.rs xmem-e163fgb/crates/victory-gpu/src/lib.rs
+--- xmem-e161fg/crates/victory-gpu/src/lib.rs	2026-12-07 13:44:55.000000000 +0100
++++ xmem-e163fgb/crates/victory-gpu/src/lib.rs	2026-12-10 11:50:01.245984452 +0100
+@@ -44,6 +44,8 @@
+ pub mod frame;
+ #[cfg(windows)]
+ mod framegen;
++#[cfg(windows)]
++pub use framegen::carmask::set_in_car_probe as set_fg_car_probe; // Port E162
+ #[cfg(all(windows, feature = "diagnostics"))]
+ mod gpuvm;
+ #[cfg(windows)]
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e161fg/crates/victory-hle/src/vehicle.rs xmem-e163fgb/crates/victory-hle/src/vehicle.rs
+--- xmem-e161fg/crates/victory-hle/src/vehicle.rs	2026-12-10 06:26:57.240528944 +0100
++++ xmem-e163fgb/crates/victory-hle/src/vehicle.rs	2026-12-10 11:50:01.246156784 +0100
+@@ -237,6 +237,8 @@
+     let ac_mode = configured_auto_center_mode();
+     BASE.store(base, Ordering::Release);
+     AUTO_CENTER_MODE.store(ac_mode as u8, Ordering::Release);
++    // Port E162: the frame generation car mask asks whether we sit in a car.
++    victory_gpu::set_fg_car_probe(in_car_for_fg);
+     // SAFETY: the caller's promise.
+     unsafe { install_auto_center(base, ac_mode) };
+ }
+@@ -357,6 +359,11 @@
+     }
+ }
+ 
++/// Port E162: in a car or bike seat (not piloting an aircraft) with the gameplay camera.
++fn in_car_for_fg() -> bool {
++    matches!(seat(), Seat::Driver | Seat::Passenger) && !is_cinematic_camera_active()
++}
++
+ /// Where the local player sits: `Seat::None` on foot, out of play, or on unknown builds.
+ pub fn seat() -> Seat {
+     static LAST: AtomicU8 = AtomicU8::new(0);

@@ -1,0 +1,86 @@
+diff -ruN a/src/amd/vulkan/radv_shader.c b/src/amd/vulkan/radv_shader.c
+--- a/src/amd/vulkan/radv_shader.c	2026-12-01 19:50:15.000000000 +0100
++++ b/src/amd/vulkan/radv_shader.c	2026-12-07 17:27:58.925008778 +0100
+@@ -472,6 +472,20 @@
+    }
+ }
+ 
++/* Port E140 (upstream VIctory-xmem 90338ca): on a chip without the node test
++ * instruction, a RADV.bvh64 node test finds no child.
++ */
++static bool
++radv_nir_drop_bvh64_intersect(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
++{
++   if (intrin->intrinsic != nir_intrinsic_bvh64_intersect_ray_amd)
++      return false;
++
++   b->cursor = nir_before_instr(&intrin->instr);
++   nir_def_replace(&intrin->def, nir_imm_ivec4(b, -1, -1, -1, -1));
++   return true;
++}
++
+ nir_shader *
+ radv_shader_spirv_to_nir(const struct radv_compiler_info *compiler_info, struct radv_shader_stage *stage,
+                          const struct radv_spirv_to_nir_options *options, bool is_internal)
+@@ -559,6 +573,9 @@
+ 
+       vtn_free_specialization(spec);
+ 
++      if (!compiler_info->ac->has_image_bvh_intersect_ray)
++         NIR_PASS(_, nir, nir_shader_intrinsics_pass, radv_nir_drop_bvh64_intersect, nir_metadata_control_flow, NULL);
++
+       const struct nir_lower_sysvals_to_varyings_options sysvals_to_varyings = {
+          .point_coord = true,
+          .primitive_id = nir->info.stage == MESA_SHADER_FRAGMENT,
+diff -ruN a/src/compiler/spirv/spirv_to_nir.c b/src/compiler/spirv/spirv_to_nir.c
+--- a/src/compiler/spirv/spirv_to_nir.c	2026-12-01 19:50:15.000000000 +0100
++++ b/src/compiler/spirv/spirv_to_nir.c	2026-12-07 17:27:58.922332127 +0100
+@@ -1014,6 +1014,9 @@
+          val->ext_handler = vtn_handle_debug_printf;
+       } else if (strcmp(ext, "NonSemantic.dxil-spirv.quirks") == 0) {
+          val->ext_handler = vtn_handle_dxil_quirk;
++      } else if (strcmp(ext, "RADV.bvh64") == 0) {
++         /* Port E140 (upstream VIctory-xmem 90338ca): the console's node test. */
++         val->ext_handler = vtn_handle_radv_bvh64_instruction;
+       } else if (strstr(ext, "NonSemantic.") == ext) {
+          val->ext_handler = vtn_handle_non_semantic_instruction;
+       } else if (strstr(ext, "MesaInternal") == ext) {
+diff -ruN a/src/compiler/spirv/vtn_amd.c b/src/compiler/spirv/vtn_amd.c
+--- a/src/compiler/spirv/vtn_amd.c	2026-12-01 19:50:15.000000000 +0100
++++ b/src/compiler/spirv/vtn_amd.c	2026-12-07 17:27:58.923875782 +0100
+@@ -215,3 +215,22 @@
+ 
+    return true;
+ }
++
++/* Port E140 (upstream VIctory-xmem 90338ca): RADV.bvh64 instruction 1 =
++ * image_bvh64_intersect_ray over a descriptor, a node pointer, the ray's
++ * extent, origin, direction and inverse direction.
++ */
++bool
++vtn_handle_radv_bvh64_instruction(struct vtn_builder *b, SpvOp ext_opcode,
++                                  const uint32_t *w, unsigned count)
++{
++   vtn_fail_if(ext_opcode != 1 || count != 11, "Invalid RADV.bvh64 instruction");
++
++   nir_def *desc = nir_as_uniform(&b->nb, vtn_get_nir_ssa(b, w[5]));
++   nir_def *def = nir_bvh64_intersect_ray_amd(&b->nb, 32, desc, vtn_get_nir_ssa(b, w[6]),
++                                              vtn_get_nir_ssa(b, w[7]), vtn_get_nir_ssa(b, w[8]),
++                                              vtn_get_nir_ssa(b, w[9]), vtn_get_nir_ssa(b, w[10]));
++   vtn_push_nir_ssa(b, w[2], def);
++
++   return true;
++}
+diff -ruN a/src/compiler/spirv/vtn_private.h b/src/compiler/spirv/vtn_private.h
+--- a/src/compiler/spirv/vtn_private.h	2026-12-01 19:50:15.000000000 +0100
++++ b/src/compiler/spirv/vtn_private.h	2026-12-07 17:27:58.924191167 +0100
+@@ -1059,6 +1059,9 @@
+ bool vtn_handle_amd_gcn_shader_instruction(struct vtn_builder *b, SpvOp ext_opcode,
+                                            const uint32_t *words, unsigned count);
+ 
++bool vtn_handle_radv_bvh64_instruction(struct vtn_builder *b, SpvOp ext_opcode,
++                                       const uint32_t *words, unsigned count);
++
+ bool vtn_handle_amd_shader_ballot_instruction(struct vtn_builder *b, SpvOp ext_opcode,
+                                               const uint32_t *w, unsigned count);
+ 

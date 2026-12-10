@@ -1,0 +1,34 @@
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -3282,6 +3282,20 @@
+ }
+ #endif
+ 
++/* Port E144: RADV_PORT_APU_BUDGET=1 gives the device-local heap's budget all of the free memory on an APU
++ * without the unified heap, not 2/3 of it. Both fake heaps take from the same pool (carve-out + GTT); a
++ * D3D12 layer that sizes its texture copies to DXGI's LOCAL budget otherwise stops with a third of the
++ * free pool unused. The GTT heap's budget stays as computed. Read once; default off.
++ */
++static bool
++port_apu_budget(void)
++{
++   static int on = -1;
++   if (on < 0)
++      on = debug_get_bool_option("RADV_PORT_APU_BUDGET", false);
++   return on;
++}
++
+ static void
+ radv_get_memory_budget_properties(VkPhysicalDevice physicalDevice,
+                                   VkPhysicalDeviceMemoryBudgetPropertiesEXT *memoryBudget)
+@@ -3358,6 +3372,10 @@
+          vram_vis_free_space =
+             ROUND_DOWN_TO(MIN2((total_free_space * 2) / 3, vram_vis_free_space), pdev->info.gart_page_size);
+          uint64_t gtt_free_space = total_free_space - vram_vis_free_space;
++         if (port_apu_budget())
++            vram_vis_free_space = ROUND_DOWN_TO(
++               MIN2(total_free_space, vram_vis_heap_size - MIN2(vram_vis_heap_size, vram_vis_internal_usage)),
++               pdev->info.gart_page_size);
+ 
+          memoryBudget->heapBudget[vram_vis_heap_idx] = vram_vis_free_space + vram_vis_internal_usage;
+          memoryBudget->heapUsage[vram_vis_heap_idx] = vram_vis_internal_usage;

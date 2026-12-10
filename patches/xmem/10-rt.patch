@@ -1,0 +1,642 @@
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e158/crates/victory-gpu/src/draw.rs xmem-e158b/crates/victory-gpu/src/draw.rs
+--- xmem-e158/crates/victory-gpu/src/draw.rs	2026-12-07 13:41:45.000000000 +0100
++++ xmem-e158b/crates/victory-gpu/src/draw.rs	2026-12-07 17:29:30.000000000 +0100
+@@ -1362,6 +1362,10 @@
+         if kind == USER_MEMORY_BASE {
+             return memory.map_or(0, |m| m.base);
+         }
++        // Port E140: where the card holds title memory.
++        if kind == victory_shader::emit::port_bvh_hw::USER_MEMORY_CARD {
++            return crate::um::card_words()[dword as usize & 3];
++        }
+         if kind == victory_shader::emit::USER_RECORDS {
+             return match self.heaps[0] {
+                 0 => 0,
+@@ -1864,6 +1868,19 @@
+             // What the shader stores through root views and raw addresses is
+             // copied back into title memory afterwards.
+             let writes = (t.stores) && !crate::pipeline::builder_quarantined(self.pipeline as This);
++            // Port E140 (upstream 51ada78): the card's node test reads title
++            // memory through the texture path: what the builder wrote is made
++            // visible first.
++            if t.host.user_data.iter().any(|u| {
++                u.root == RootType::Other(victory_shader::emit::port_bvh_hw::USER_MEMORY_CARD)
++            }) {
++                let barrier = D3D12_RESOURCE_BARRIER {
++                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
++                    ..Default::default()
++                };
++                // SAFETY: an open list; a global UAV barrier.
++                unsafe { l.ResourceBarrier(&[barrier]) };
++            }
+             // Title memory by address: what the shader finds it by.
+             let memory = if t
+                 .host
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e158/crates/victory-gpu/src/port_rt_every.rs xmem-e158b/crates/victory-gpu/src/port_rt_every.rs
+--- xmem-e158/crates/victory-gpu/src/port_rt_every.rs	2026-12-07 13:41:45.000000000 +0100
++++ xmem-e158b/crates/victory-gpu/src/port_rt_every.rs	2026-12-09 23:11:56.000000000 +0100
+@@ -48,9 +48,29 @@
+ /// At a dispatch of `this`: whether it is dropped on this frame.
+ pub(crate) fn skip(this: This) -> bool {
+     let hashes = hashes();
+-    if hashes.is_empty() {
+-        return false;
+-    }
+     let n = EVERY.load(Relaxed);
+-    n > 1 && crate::frame::current() % n != 0 && crate::pipeline::uses_shader(this, hashes)
++    (!hashes.is_empty()
++        && n > 1
++        && crate::frame::current() % n != 0
++        && crate::pipeline::uses_shader(this, hashes))
++        || second(this)
++}
++
++/// Port E155: `VICTORY_PORT_RT_EVERY2=<hash>[,<hash>...]:<n>`, a second group
++/// with its own n (not live), so the slow programs can stay at every 2nd frame
++/// while the distant shadows are traced once (--rt-fast).
++fn second(this: This) -> bool {
++    static SET: OnceLock<(Vec<String>, u64)> = OnceLock::new();
++    let (hashes, n) = SET.get_or_init(|| {
++        let Ok(v) = std::env::var("VICTORY_PORT_RT_EVERY2") else { return (Vec::new(), 1) };
++        let (list, n) = v.split_once(':').unwrap_or((v.as_str(), "2"));
++        let hashes: Vec<String> = list.split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| h.len() == 16).collect();
++        let n = n.trim().parse::<u64>().unwrap_or(2).max(1);
++        tracing::info!(?hashes, every = n, "VICTORY_PORT_RT_EVERY2: these programs run on every n-th frame");
++        (hashes, n)
++    });
++    !hashes.is_empty()
++        && *n > 1
++        && crate::frame::current() % *n != 0
++        && crate::pipeline::uses_shader(this, hashes)
+ }
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e158/crates/victory-gpu/src/shader_cache.rs xmem-e158b/crates/victory-gpu/src/shader_cache.rs
+--- xmem-e158/crates/victory-gpu/src/shader_cache.rs	2026-12-06 08:56:29.000000000 +0100
++++ xmem-e158b/crates/victory-gpu/src/shader_cache.rs	2026-12-08 00:39:02.000000000 +0100
+@@ -216,6 +216,10 @@
+     if victory_shader::emit::write_pages::applies_to(container) {
+         key = blake3::derive_key(victory_shader::emit::write_pages::REVISION, build);
+     }
++    // Port E140: a program the card's node test is on for.
++    if victory_shader::emit::port_bvh_hw::applies_to(container) {
++        key = blake3::derive_key(victory_shader::emit::port_bvh_hw::revision(container), &key);
++    }
+     if victory_shader::emit::ray_probe::applies_to(container) {
+         key = blake3::derive_key(victory_shader::emit::ray_probe::REVISION, build);
+     }
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e158/crates/victory-gpu/src/um/lazy.rs xmem-e158b/crates/victory-gpu/src/um/lazy.rs
+--- xmem-e158/crates/victory-gpu/src/um/lazy.rs	2026-12-02 08:59:13.000000000 +0100
++++ xmem-e158b/crates/victory-gpu/src/um/lazy.rs	2026-12-07 17:29:30.000000000 +0100
+@@ -470,7 +470,7 @@
+             .take_while(|&i| kind(i) == (touched, seen))
+             .count();
+         let (base, from) = (at + k * K64, offset + (k * K64) as u64);
+-        let protection = if touched { READ_WRITE } else { 0 } | if seen { 0 } else { HIDDEN };
++        let protection = if touched { READ_WRITE } else { 0 } | if seen { 0 } else { hidden() };
+         let shown = super::map(id, from, n * K64, base, protection);
+         if shown {
+             count(if seen { SEEN_AT_ONCE } else { NOT_SEEN }, n as u64);
+@@ -612,7 +612,7 @@
+     if !reserve(base) {
+         return false;
+     }
+-    let protection = READ_WRITE | if entry & SEEN == 0 { HIDDEN } else { 0 };
++    let protection = READ_WRITE | if entry & SEEN == 0 { hidden() } else { 0 };
+     if !um.show_as(memory, (entry >> INDEX) * K64 as u64, K64, base, protection) {
+         unsafe {
+             mem::VirtualFree(
+@@ -827,3 +827,10 @@
+         n[WARM]
+     ))
+ }
++
++/// Port E140 (upstream 8aec563): with the card's node test on, lazily shown
++/// pages are not hidden from the card: its instruction reads them by address,
++/// with no fault to show them on.
++fn hidden() -> u32 {
++    if victory_shader::emit::port_bvh_hw::enabled() { 0 } else { HIDDEN }
++}
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e158/crates/victory-gpu/src/um.rs xmem-e158b/crates/victory-gpu/src/um.rs
+--- xmem-e158/crates/victory-gpu/src/um.rs	2026-12-04 02:37:04.000000000 +0100
++++ xmem-e158b/crates/victory-gpu/src/um.rs	2026-12-07 17:29:30.000000000 +0100
+@@ -839,6 +839,57 @@
+     }
+ }
+ 
++/// Port E140 (upstream 90338ca, e7e7bb4): where the card holds title memory,
++/// for a shader that runs the node test on it
++/// (`victory_shader::emit::port_bvh_hw::USER_MEMORY_CARD`): a biased BVH64
++/// base (two dwords) from the GPU address of the first title byte, that
++/// byte's title address in 64-byte nodes, and how many nodes follow it at the
++/// addresses the title's follow at. All 0 until the first mirror is made.
++static CARD_WORDS: [std::sync::atomic::AtomicU32; 4] =
++    [const { std::sync::atomic::AtomicU32::new(0) }; 4];
++
++pub(crate) fn card_words() -> [u32; 4] {
++    std::array::from_fn(|k| CARD_WORDS[k].load(Ordering::Acquire))
++}
++
++fn card_reaches(state: &State) {
++    let Some(&(_, _, first)) = state.mirrors.get(&0) else {
++        return;
++    };
++    let chunks = (0..)
++        .take_while(|&n| {
++            state
++                .mirrors
++                .get(&n)
++                .is_some_and(|&(_, _, gpu)| gpu == first + (n * STRIDE) as u64)
++        })
++        .count();
++    if chunks < state.mirrors.len() {
++        static ONCE: std::sync::Once = std::sync::Once::new();
++        ONCE.call_once(|| {
++            tracing::warn!(
++                chunks,
++                mirrors = state.mirrors.len(),
++                "port E140: a mirror does not follow the others on the card; the card's node test does not reach past them"
++            )
++        });
++    }
++    let end = (SPACE.0 + (chunks - 1) * STRIDE + CHUNK).min(SPACE.1);
++    let first_node = (SPACE.0 >> 6) as u32;
++    let [lo, hi] = victory_shader::emit::port_bvh_hw::bvh64_base_words(first, first_node);
++    CARD_WORDS[0].store(lo, Ordering::Release);
++    CARD_WORDS[1].store(hi, Ordering::Release);
++    CARD_WORDS[2].store(first_node, Ordering::Release);
++    CARD_WORDS[3].store(((end - SPACE.0) >> 6) as u32, Ordering::Release);
++    if victory_shader::emit::port_bvh_hw::enabled() {
++        tracing::info!(
++            chunks,
++            words = ?card_words(),
++            "port E140: the card's node test reaches title memory"
++        );
++    }
++}
++
+ /// Title memory is the card's memory or the title does not run.
+ pub fn require() {
+     if get().is_none() {
+@@ -1334,6 +1385,7 @@
+             }
+             crate::records::mirrored(chunk, &buffer, bytes as u64);
+             state.mirrors.insert(chunk, (heap, buffer, gpu));
++            card_reaches(state);
+             Some(())
+         }
+         Err(error) => {
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e158/crates/victory-shader/src/emit/intersect.rs xmem-e158b/crates/victory-shader/src/emit/intersect.rs
+--- xmem-e158/crates/victory-shader/src/emit/intersect.rs	2026-11-30 10:29:00.000000000 +0100
++++ xmem-e158b/crates/victory-shader/src/emit/intersect.rs	2026-12-09 23:11:56.000000000 +0100
+@@ -29,6 +29,10 @@
+ use crate::bvh;
+ use crate::resource::BvhNodes;
+ 
++/// Port E140: the node test by the card's own instruction.
++#[path = "port_bvh_card.rs"]
++mod port_bvh_card;
++
+ #[cfg(test)]
+ thread_local! {
+     /// The tests' stand-in for title memory ([`Lower::bvh_memory`]): a
+@@ -129,6 +133,22 @@
+             x.push(self.i32_of(v)?);
+         }
+         let pointer = x[0];
++        // Port E155: a program whose rays find nothing (VICTORY_PORT_BVH_MISS):
++        // a box node has no child, any other node is a triangle miss.
++        if crate::emit::port_bvh_hw::miss_on() {
++            crate::emit::port_bvh_hw::note_miss(site, wide);
++            let c = self.cur;
++            let (k4, k6) = (self.s.m.i32(4), self.s.m.i32(6));
++            let pair = self.s.m.bin(c, Bin::And, pointer, k6);
++            let is_box = self.s.m.cmp(c, pred::EQ, pair, k4);
++            let none = self.s.m.i32(bvh::NONE);
++            for (k, f) in bvh::MISS.iter().enumerate() {
++                let miss = self.s.m.i32(f.to_bits());
++                let r = self.s.m.select(c, is_box, none, miss);
++                self.write(inst, Reg::V(dst + k as u8), r, guard);
++            }
++            return Ok(());
++        }
+         let pointer_high = wide.then(|| x[1]);
+         let f: Vec<V> = x[1 + usize::from(wide)..]
+             .iter()
+@@ -141,8 +161,11 @@
+             inverse: [f[7], f[8], f[9]],
+         };
+         let c = self.cur;
++        // Port E145: the descriptor SGPRs of a program whose boxes the card tests.
++        let mut card_boxes = None;
+         let at = match nodes {
+             BvhNodes::Resource => {
++                crate::emit::port_bvh_hw::note(site, wide, false, false);
+                 let src = self
+                     .descriptors
+                     .get(&(site, false))
+@@ -159,6 +182,15 @@
+                 let Operand::Scalar { code, .. } = *rsrc else {
+                     return Err("a ray-tracing structure descriptor not in SGPRs");
+                 };
++                // Port E140: the card's instruction for a listed program.
++                let card =
++                    crate::emit::port_bvh_hw::on() && !self.ray_probe && !self.loop_probe;
++                crate::emit::port_bvh_hw::note(site, wide, true, card);
++                if card && crate::emit::port_bvh_hw::boxes_on() {
++                    card_boxes = Some(code);
++                } else if card {
++                    return self.bvh_card(inst, code, pointer, pointer_high, sort, &ray, guard, dst);
++                }
+                 let mut words = [pointer; 2];
+                 for (k, w) in words.iter_mut().enumerate() {
+                     let v = inst
+@@ -207,7 +239,10 @@
+             .m
+             .terminate(leaf_block, Term::CondBr(is_triangle, triangle_block, join));
+         self.cur = box_block;
+-        let boxes = self.bvh_boxes(at, kind, &ray, sort);
++        let boxes = match card_boxes {
++            Some(code) => self.bvh_card_boxes(inst, code, pointer, pointer_high, sort, &ray)?,
++            None => self.bvh_boxes(at, kind, &ray, sort),
++        };
+         let box_end = self.cur;
+         self.s.m.terminate(box_end, Term::Br(join));
+         self.cur = triangle_block;
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e158/crates/victory-shader/src/emit/mod.rs xmem-e158b/crates/victory-shader/src/emit/mod.rs
+--- xmem-e158/crates/victory-shader/src/emit/mod.rs	2026-12-04 21:15:27.000000000 +0100
++++ xmem-e158b/crates/victory-shader/src/emit/mod.rs	2026-12-07 17:29:30.000000000 +0100
+@@ -101,6 +101,7 @@
+ #[cfg(all(test, windows))]
+ mod raw_load_tests;
+ pub mod loop_probe;
++pub mod port_bvh_hw;
+ pub mod ray_probe;
+ mod rect;
+ mod sampler;
+@@ -877,6 +878,7 @@
+                 && db_shader_control & DEPTH_OR_COVERAGE_EXPORT == 0
+     ) && !outputs.iter().any(|out| matches!(out.kind, 14 | 17..=20))
+         && blake3::hash(c.bytes).to_hex().as_str() == CELL_WINDOW_PREPASS;
++    port_bvh_hw::begin(c.bytes);
+     let l = lower::lower_with_exits(
+         &lower::Parts {
+             native,
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e158/crates/victory-shader/src/emit/port_bvh_card.rs xmem-e158b/crates/victory-shader/src/emit/port_bvh_card.rs
+--- xmem-e158/crates/victory-shader/src/emit/port_bvh_card.rs	1970-01-01 01:00:00.000000000 +0100
++++ xmem-e158b/crates/victory-shader/src/emit/port_bvh_card.rs	2026-12-08 00:39:02.000000000 +0100
+@@ -0,0 +1,148 @@
++//! Port E140: the node test of a title-memory structure by the card's own
++//! instruction ([`crate::emit::port_bvh_hw`]). A child of the inline node
++//! test, whose operands it takes; from upstream VIctory-xmem 90338ca and its
++//! fixes (GPL-3.0-or-later).
++
++use super::super::{Bin, Cast, Inst, Lower, Reg, RootType, V, Why, flags, pred};
++use super::Ray;
++use crate::bvh;
++use crate::emit::port_bvh_hw::{
++    OP_BVH64_INTERSECT_RAY, USER_MEMORY_CARD, card_contains, card_pointer, card_result,
++};
++
++/// The descriptor's size bits in dword 3.
++const SIZE_HIGH: u32 = 0x3ff;
++
++impl Lower<'_> {
++    /// The whole node test of one instruction whose descriptor (in SGPRs
++    /// from `code`) names title memory: under its lane guard, the card's
++    /// instruction; the four result dwords into `dst..dst + 4`.
++    #[allow(clippy::too_many_arguments)]
++    pub(super) fn bvh_card(
++        &mut self,
++        inst: &Inst,
++        code: u8,
++        pointer: V,
++        pointer_high: Option<V>,
++        sort: bool,
++        ray: &Ray,
++        guard: Option<V>,
++        dst: u8,
++    ) -> Result<(), Why> {
++        let mut words = [pointer; 4];
++        for (k, w) in words.iter_mut().enumerate() {
++            let v = inst
++                .read(Reg::S(code + k as u8))
++                .ok_or("an unread operand")?;
++            *w = self.i32_of(v)?;
++        }
++        let number = self.bvh_number(words[0], words[1], pointer, pointer_high);
++        let c = self.cur;
++        let size = self.s.m.i32(SIZE_HIGH);
++        let high = self.s.m.bin(c, Bin::And, words[3], size);
++        let last = self.join64(words[2], high);
++        let zero = self.s.m.i32(0);
++        let gate = self.begin_guarded(guard);
++        let k7 = self.s.m.i32(7);
++        let kind = self.s.m.bin(self.cur, Bin::And, pointer, k7);
++        let found = self.bvh_hardware(number, last, kind, sort, ray);
++        let results: Vec<(V, V)> = found.iter().map(|&r| (r, zero)).collect();
++        let results = self.end_guarded(gate, &results);
++        for (k, &r) in results.iter().enumerate() {
++            self.write(inst, Reg::V(dst + k as u8), r, guard);
++        }
++        Ok(())
++    }
++
++    /// Port E145: a box node by the card, in the inline test's box branch
++    /// (`VICTORY_PORT_BVH_BOXES`): its four result dwords.
++    #[allow(clippy::too_many_arguments)]
++    pub(super) fn bvh_card_boxes(
++        &mut self,
++        inst: &Inst,
++        code: u8,
++        pointer: V,
++        pointer_high: Option<V>,
++        sort: bool,
++        ray: &Ray,
++    ) -> Result<[V; 4], Why> {
++        let mut words = [pointer; 4];
++        for (k, w) in words.iter_mut().enumerate() {
++            let v = inst
++                .read(Reg::S(code + k as u8))
++                .ok_or("an unread operand")?;
++            *w = self.i32_of(v)?;
++        }
++        let number = self.bvh_number(words[0], words[1], pointer, pointer_high);
++        let c = self.cur;
++        let size = self.s.m.i32(SIZE_HIGH);
++        let high = self.s.m.bin(c, Bin::And, words[3], size);
++        let last = self.join64(words[2], high);
++        let k7 = self.s.m.i32(7);
++        let kind = self.s.m.bin(c, Bin::And, pointer, k7);
++        Ok(self.bvh_hardware(number, last, kind, sort, ray))
++    }
++
++    /// The node's title address in 64-byte nodes: the descriptor's base
++    /// (dword 0 and the low byte of dword 1, in 256-byte units) plus
++    /// `pointer >> 3`.
++    fn bvh_number(&mut self, word0: V, word1: V, pointer: V, pointer_high: Option<V>) -> V {
++        let c = self.cur;
++        let i64t = self.s.m.int(64);
++        let (zero, byte) = (self.s.m.i32(0), self.s.m.i32(0xff));
++        let base_high = self.s.m.bin(c, Bin::And, word1, byte);
++        let base = self.join64(word0, base_high);
++        let k2 = self.s.m.int_const(i64t, 2);
++        let base = self.s.m.bin(c, Bin::Shl, base, k2);
++        let p = self.join64(pointer, pointer_high.unwrap_or(zero));
++        let k3 = self.s.m.int_const(i64t, 3);
++        let p = self.s.m.bin(c, Bin::LShr, p, k3);
++        self.s.flags |= flags::INT64;
++        self.s.m.bin(c, Bin::Add, base, p)
++    }
++
++    /// The card's instruction over the node, with a zero-based, full-range
++    /// descriptor. A node outside what the card holds, or past what the
++    /// title's descriptor spans (`last`), is given pointer -1 (kind 7: no
++    /// child; a triangle there reads as a miss).
++    fn bvh_hardware(&mut self, number: V, last: V, kind: V, sort: bool, ray: &Ray) -> [V; 4] {
++        let card: [V; 4] =
++            std::array::from_fn(|k| self.host_word(RootType::Other(USER_MEMORY_CARD), 0, k as u32));
++        let c = self.cur;
++        let i64t = self.s.m.int(64);
++        let box32 = self.s.m.i32(5);
++        let wide = self.s.m.cmp(c, pred::EQ, kind, box32);
++        let tail = self.s.m.cast(c, Cast::ZExt, wide, i64t);
++        let end = self.s.m.bin(c, Bin::Add, number, tail);
++        let on_card = card_contains(&mut self.s, c, [card[2], card[3]], number, end);
++        let spanned = self.s.m.cmp(c, pred::IULE, end, last);
++        let there = self.s.m.bin(c, Bin::And, on_card, spanned);
++        let triangle_limit = self.s.m.i32(4);
++        let triangle = self.s.m.cmp(c, pred::IULT, kind, triangle_limit);
++        let pointer = card_pointer(&mut self.s, c, [card[0], card[1]], number, kind);
++        let nowhere = self.s.m.int_const(i64t, -1);
++        let pointer = self.s.m.select(c, there, pointer, nowhere);
++        let (low, high) = self.split64(pointer);
++        let zero = self.s.m.i32(0);
++        let word1 = self.s.m.i32(if sort { bvh::BOX_SORT } else { 0 });
++        let word2 = self.s.m.i32(0xffff_ffff);
++        let word3 = self
++            .s
++            .m
++            .i32(SIZE_HIGH | (bvh::DESCRIPTOR_TYPE << 28) | bvh::RETURN_BARYCENTRICS);
++        let mut args = vec![zero, word1, word2, word3, low, high, ray.extent];
++        args.extend(ray.origin.iter().chain(&ray.direction).chain(&ray.inverse));
++        let found = self.s.op(
++            c,
++            "bvh64IntersectRay",
++            super::super::Attr::ReadOnly,
++            self.s.t.cbuf_ret,
++            OP_BVH64_INTERSECT_RAY,
++            &args,
++        );
++        self.s.flags |= flags::INT64;
++        let yes = self.s.m.bin(c, Bin::And, triangle, there);
++        let missing_triangle = self.s.m.cmp(c, pred::NE, triangle, yes);
++        card_result(&mut self.s, c, missing_triangle, found)
++    }
++}
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ xmem-e158/crates/victory-shader/src/emit/port_bvh_hw.rs xmem-e158b/crates/victory-shader/src/emit/port_bvh_hw.rs
+--- xmem-e158/crates/victory-shader/src/emit/port_bvh_hw.rs	1970-01-01 01:00:00.000000000 +0100
++++ xmem-e158b/crates/victory-shader/src/emit/port_bvh_hw.rs	2026-12-09 23:11:56.000000000 +0100
+@@ -0,0 +1,204 @@
++//! Port E140: the console's ray-tracing node test by the card's own
++//! instruction (`image_bvh64_intersect_ray`) instead of inline DXIL, for the
++//! programs `VICTORY_PORT_BVH_HW=<hash>[,<hash>...]` lists (the 16 hex digits
++//! the logs name a program by). Unset: nothing changes.
++//!
++//! The translator writes the test as a DXIL operation of ours
++//! ([`OP_BVH64_INTERSECT_RAY`]); our dxil-spirv patch makes a `RADV.bvh64`
++//! instruction of it and our RADV patch the card's instruction. The nodes are
++//! read where the card holds title memory: the four host words
++//! [`USER_MEMORY_CARD`] (`victory-gpu` `um::card_words`).
++//!
++//! From upstream VIctory-xmem 90338ca, c7b4e1e, a5afe77, e7e7bb4, 8aec563
++//! (GPL-3.0-or-later), taken for the card path only: the inline path is
++//! left as it was.
++
++use std::cell::Cell;
++use std::sync::OnceLock;
++
++use super::bitcode::{Bin, Cast, V, pred};
++use super::shader::Shader;
++
++/// Part of the shader cache key of a listed program.
++pub const REVISION: &str = "port e140 card node test 1";
++/// `RootType::Other` code of four user-data dwords the host computes: the
++/// biased BVH64 base of where the card holds title memory (two dwords, in
++/// pointer units), that place's title address in 64-byte nodes, and how many
++/// nodes follow it at the addresses the title's follow at.
++pub const USER_MEMORY_CARD: u32 = 0x10A;
++/// Our DXIL operation for the node test: a descriptor (four dwords), a 64-bit
++/// node pointer (two), the ray's extent, origin, direction and inverse
++/// direction (ten floats); four dwords back.
++pub const OP_BVH64_INTERSECT_RAY: u32 = 0x5642_4836;
++
++const BVH64_ADDRESS_MASK: u64 = ((1 << 42) - 1) << 3;
++
++fn listed() -> &'static [u64] {
++    static LIST: OnceLock<Vec<u64>> = OnceLock::new();
++    LIST.get_or_init(|| {
++        std::env::var("VICTORY_PORT_BVH_HW")
++            .unwrap_or_default()
++            .split(',')
++            .filter_map(|h| u64::from_str_radix(h.trim(), 16).ok())
++            .collect()
++    })
++}
++
++/// Whether any program is listed (the host's side of the switch).
++pub fn enabled() -> bool {
++    !listed().is_empty()
++}
++
++fn hash_of(bytes: &[u8]) -> u64 {
++    let digest = blake3::hash(bytes);
++    u64::from_be_bytes(digest.as_bytes()[..8].try_into().expect("8 bytes"))
++}
++
++/// Whether the program in `bytes` is listed.
++pub fn applies_to(bytes: &[u8]) -> bool {
++    enabled() && listed().contains(&hash_of(bytes))
++}
++
++thread_local! {
++    /// The hash of the program being lowered on this thread.
++    static NOW: Cell<u64> = const { Cell::new(0) };
++}
++
++/// Before a program is lowered.
++pub(super) fn begin(bytes: &[u8]) {
++    NOW.set(hash_of(bytes));
++}
++
++/// Whether the program being lowered is listed.
++pub(super) fn on() -> bool {
++    enabled() && listed().contains(&NOW.get())
++}
++
++/// Port E145: the listed programs `VICTORY_PORT_BVH_BOXES=<hash>[,<hash>...]`
++/// also names (each must be in `VICTORY_PORT_BVH_HW` too) test box nodes by
++/// the card and triangles inline: the card's triangle result is scaled
++/// unlike the console's, and the distant-shadow walk (a1b20bc4) takes ~70 %
++/// more steps with it (E145 probe runs e145-c1 / e145-h1).
++pub const BOXES_REVISION: &str = "port e145 boxes 1";
++
++fn boxes_listed() -> &'static [u64] {
++    static LIST: OnceLock<Vec<u64>> = OnceLock::new();
++    LIST.get_or_init(|| {
++        std::env::var("VICTORY_PORT_BVH_BOXES")
++            .unwrap_or_default()
++            .split(',')
++            .filter_map(|h| u64::from_str_radix(h.trim(), 16).ok())
++            .filter(|h| listed().contains(h))
++            .collect()
++    })
++}
++
++/// Whether the program being lowered tests only box nodes by the card.
++pub(super) fn boxes_on() -> bool {
++    on() && boxes_listed().contains(&NOW.get())
++}
++
++/// Port E155: the listed programs `VICTORY_PORT_BVH_MISS=<hash>[,<hash>...]`
++/// also names (each must be in `VICTORY_PORT_BVH_HW` too) find nothing: every
++/// node test returns a miss, so their walks end at the root and the title
++/// shades what a ray that misses gets (its picture without ray tracing). For
++/// the ray-traced reflections, while the GI rays still trace ("RT Lite").
++pub const MISS_REVISION: &str = "port e155 miss 1";
++
++fn miss_listed() -> &'static [u64] {
++    static LIST: OnceLock<Vec<u64>> = OnceLock::new();
++    LIST.get_or_init(|| {
++        std::env::var("VICTORY_PORT_BVH_MISS")
++            .unwrap_or_default()
++            .split(',')
++            .filter_map(|h| u64::from_str_radix(h.trim(), 16).ok())
++            .filter(|h| listed().contains(h))
++            .collect()
++    })
++}
++
++/// Whether the program being lowered finds nothing.
++pub(super) fn miss_on() -> bool {
++    on() && miss_listed().contains(&NOW.get())
++}
++
++/// One line per node test translated as a miss.
++pub(super) fn note_miss(site: (usize, usize), wide: bool) {
++    eprintln!(
++        "port-e155: node test hash={:016x} site={}:{} {} test=miss",
++        NOW.get(),
++        site.0,
++        site.1,
++        if wide { "bvh64" } else { "bvh32" },
++    );
++}
++
++/// The cache key part of a listed program.
++pub fn revision(bytes: &[u8]) -> &'static str {
++    let hash = hash_of(bytes);
++    if miss_listed().contains(&hash) {
++        MISS_REVISION
++    } else if boxes_listed().contains(&hash) {
++        BOXES_REVISION
++    } else {
++        REVISION
++    }
++}
++
++/// One line per node test translated: its form and how it is tested.
++pub(super) fn note(site: (usize, usize), wide: bool, memory: bool, card: bool) {
++    eprintln!(
++        "port-e140: node test hash={:016x} site={}:{} {} form={} test={}",
++        NOW.get(),
++        site.0,
++        site.1,
++        if wide { "bvh64" } else { "bvh32" },
++        if memory { "memory" } else { "resource" },
++        if card && boxes_on() { "boxes" } else if card { "card" } else { "inline" },
++    );
++}
++
++/// The GPU address of the first title node in BVH64 pointer units, biased so
++/// the shader adds the absolute title node number directly.
++pub const fn bvh64_base_words(gpu: u64, first_node: u32) -> [u32; 2] {
++    let base = ((gpu >> 8) << 5).wrapping_sub((first_node as u64) << 3) & BVH64_ADDRESS_MASK;
++    [base as u32, (base >> 32) as u32]
++}
++
++/// Adds in pointer units: bits 6..47 of the byte address are bits 3..44 of
++/// the pointer, so a canonical address's sign extension does not matter.
++pub(super) fn card_pointer(s: &mut Shader, c: usize, base: [V; 2], number: V, kind: V) -> V {
++    let i64t = s.m.int(64);
++    let [k3, k32] = [3, 32].map(|n| s.m.int_const(i64t, n));
++    let lo = s.m.cast(c, Cast::ZExt, base[0], i64t);
++    let hi = s.m.cast(c, Cast::ZExt, base[1], i64t);
++    let hi = s.m.bin(c, Bin::Shl, hi, k32);
++    let base = s.m.bin(c, Bin::Or, lo, hi);
++    let number = s.m.bin(c, Bin::Shl, number, k3);
++    let node = s.m.bin(c, Bin::Add, base, number);
++    let address_bits = s.m.int_const(i64t, BVH64_ADDRESS_MASK as i64);
++    let address = s.m.bin(c, Bin::And, node, address_bits);
++    let kind = s.m.cast(c, Cast::ZExt, kind, i64t);
++    s.m.bin(c, Bin::Or, address, kind)
++}
++
++/// Whether nodes `number..=end` lie in the window (start, length in nodes).
++pub(super) fn card_contains(s: &mut Shader, c: usize, window: [V; 2], number: V, end: V) -> V {
++    let i64t = s.m.int(64);
++    let limit = s.m.bin(c, Bin::Add, window[0], window[1]);
++    let limit = s.m.cast(c, Cast::ZExt, limit, i64t);
++    let upper = s.m.cmp(c, pred::IULT, end, limit);
++    let low = s.m.cast(c, Cast::Trunc, number, s.t.i32);
++    let lower = s.m.cmp(c, pred::IUGE, low, window[0]);
++    s.m.bin(c, Bin::And, lower, upper)
++}
++
++/// The card's four dwords, a triangle miss where the triangle was not there.
++pub(super) fn card_result(s: &mut Shader, c: usize, missing_triangle: V, found: V) -> [V; 4] {
++    let zero = s.m.i32(0);
++    let miss = [s.m.i32(f32::INFINITY.to_bits()), zero, zero, zero];
++    std::array::from_fn(|k| {
++        let value = s.m.extract(c, found, k as u32);
++        s.m.select(c, missing_triangle, miss[k], value)
++    })
++}

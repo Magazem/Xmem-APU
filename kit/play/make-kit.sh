@@ -1,0 +1,45 @@
+#!/bin/bash
+# make-kit.sh <out-dir> : build the Xmem-APU kit folder from a working Port machine (the kit10.14 file set).
+# Reads ~/port-linux (exes, RADV, vkd3d, xmem scripts) and this repo (kit/play scripts, README, SETUP, LICENSE, NOTICE).
+# Writes only <out-dir>. Never copies game files, saves, shader caches, the Wine prefix, GE-Proton or third-party DLLs
+# (DXC, dxgi, d3dcompiler_47, FidelityFX: port-install.sh downloads them). Build paths in the binaries are renamed (same
+# length) so no home folder name ships. Ends with MANIFEST.txt (sha256 of every file).
+set -eu
+W=$HOME/port-linux; X=$W/xmem; S=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); REPO=$(cd "$S/../.." && pwd); O=${1:?usage: make-kit.sh <out-dir>}
+[ -e "$O" ] && { echo "$O exists: remove it first"; exit 1; }
+D=$W/diag/victory.exe; M=$O/xmem/deps/mesa-inst
+mkdir -p "$O"/{bin,dlls,play,vkbasalt/layer,xmem/tools,xmem/config} "$M/lib/x86_64-linux-gnu" "$M/share/vulkan/icd.d"
+# exes (play-linux.sh kit10.14: menu / RT / FSR 4 / FG lines, their KB/M twins, the car mask) = patches/xmem chains (build.md)
+while read -r kit src; do cp "$D.$src" "$O/bin/$kit.exe"; done <<'EOF'
+victory menu106-d5f00c45314c
+victory-rt bvhmenu108-1e6589904585
+victory-fsr4 fsr41kit158-9f8ec0137718
+victory-fg fgd158-0474fd5dc745
+victory-kbm kbm160-3cc794f8070c
+victory-rt-kbm bvhkbm161-7d836e7cc798
+victory-fsr4-kbm fsr4kbm161-2fded994ec9e
+victory-fg-kbm fgdkbm161-98ab16f11220
+victory-fg-carmask fgdkbm163b-9e5574b9f09e
+EOF
+cp "$W/stepB/radv/libvulkan_radeon.so.e84" "$M/lib/x86_64-linux-gnu/libvulkan_radeon.so"        # patches/mesa 01+02
+cp "$W/stepB/radv/libvulkan_radeon.so.e140" "$M/lib/x86_64-linux-gnu/libvulkan_radeon-rt.so"    # + 03
+cp -a "$X/deps/mesa-inst/lib/x86_64-linux-gnu/"libdrm.so* "$X/deps/mesa-inst/lib/x86_64-linux-gnu/"libdrm_amdgpu.so* "$M/lib/x86_64-linux-gnu/"
+cp -r "$X/deps/mesa-inst/share/drirc.d" "$M/share/"
+cp "$X/deps/mesa-inst/share/vulkan/icd.d/radeon_icd.x86_64.json" "$M/share/vulkan/icd.d/radeon_icd.x86_64.json.in"
+cp "$W/stepB/vkd3d/d3d12.dll.e140" "$O/dlls/d3d12.dll"; cp "$W/stepB/vkd3d/d3d12core.dll.e140" "$O/dlls/d3d12core.dll"   # patches/vkd3d 01
+cp "$X/run.sh" "$X/env.sh" "$O/xmem/"; cp "$X/tools/play-wine.sh" "$X/tools/port-gtt-guard.sh" "$X/tools/mute.sh" "$O/xmem/tools/"
+cp "$X/config/"* "$O/xmem/config/"; cp "$W/stepB/wine-px" "$O/bin/wine-px"
+cp "$W/vkbasalt/layer/vkBasalt.json" "$O/vkbasalt/layer/vkBasalt.json.in"
+cp "$S"/port-*.sh "$S/port-launcher.py" "$O/play/"
+for f in heat-guard.sh native-keys.txt gi-l0.knobs gi-l2.knobs gi-l3.knobs; do cp "$W/play/$f" "$O/play/"; done
+mkdir -p "$O/play/keys"; cp "$W/play/keys/"*.png "$O/play/keys/"
+cp "$REPO/README.md" "$REPO/SETUP.md" "$REPO/LICENSE" "$REPO/NOTICE.md" "$REPO/kit/setup.sh" "$O/"
+[ -s "$W/e124/game-sha256.txt" ] && cp "$W/e124/game-sha256.txt" "$O/play/"   # port-check.sh: is it the known game version
+chmod +x "$O/setup.sh" "$O"/play/*.sh "$O/bin/wine-px" "$O/xmem/run.sh" "$O"/xmem/tools/*.sh
+# build paths: /home/<user>/ -> /home/<placeholder of the same length>/ in every file (binaries keep their layout)
+U=$(id -un); N=$(printf 'builder%*s' ${#U} '' | tr ' ' x | cut -c1-${#U})
+find "$O" -type f -exec grep -l -F "/home/$U/" {} + 2>/dev/null | while read -r f; do
+  perl -pi -e "s#/home/\Q$U\E/#/home/$N/#g" "$f"; echo "renamed build paths: ${f#$O/}"; done
+left=$(grep -r -l -i -F "$U" "$O" || true); [ -z "$left" ] || { echo "!! user name still in: $left"; exit 1; }
+(cd "$O" && find . -type f ! -name MANIFEST.txt | sort | xargs sha256sum > MANIFEST.txt)
+echo "kit: $O ($(du -sh "$O" | cut -f1), $(wc -l < "$O/MANIFEST.txt") files)"
