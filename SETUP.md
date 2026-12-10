@@ -8,6 +8,7 @@ change the system; each has an undo.
 ## 1. What you need
 - An AMD APU with RDNA3 or RDNA3.5 graphics (Radeon 780M, 880M, 890M, 8060S) and the `amdgpu` driver.
 - 32 GB RAM (24 GB visible to Linux is the minimum). BIOS "UMA frame buffer" (carve-out): we use 4 GB.
+  With 48 GB or more the kit sizes memory by its own rule and starts on Series X with more memory **[untested on real big hardware]**.
 - Ubuntu 24.04 or newer (glibc 2.38+), X11 or Wayland desktop. We tested kernel 7.0; older kernels are untested.
 - 25 GB free on a Linux disk (ext4/btrfs/xfs) for the shader cache.
 - Your own game folder (it must hold `game_scarlett_master.exe` and `shaders.rpf`). The kit only reads it.
@@ -73,6 +74,7 @@ Add them to the command or edit the menu entry. `--print` shows the settings wit
 | `--kbm` | keyboard + mouse engine: direct mouse camera, mouse on the map (`--mouse-camera=stick` for the old feel) |
 | `--fg-carmask` | `--fg --kbm` + a soft mask that follows your car when driving, so its edges leave no trail (test; `=1` fixed ellipse) |
 | `--seriesx`, `--seriesx4k` | Series X profile (needs more memory; `port-env.sh` tells if it fits) |
+| `--seriesx-mem` | Series X with more texture memory (RADV gives the game all free memory): far fewer texture patches; on 32 GB the GTT runs near the guard |
 | `--scale=0.5..1`, `--output=WxH` | render scale; output size (default: screen size) |
 | `--prompts=auto\|keyboard\|xbox\|playstation` | button pictures |
 | `--windowed`, `--panel=small\|full` | window instead of full screen; stats panel (F3 toggles) |

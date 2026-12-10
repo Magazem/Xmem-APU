@@ -10,11 +10,11 @@ set -u
 P=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); K=${PORT_KIT:-$(dirname "$P")}; XM=$K/xmem
 APPS=${XDG_DATA_HOME:-$HOME/.local/share}/applications
 ICD=$XM/deps/mesa-inst/share/vulkan/icd.d/radeon_icd.x86_64.json; VKJ=$K/vkbasalt/layer/vkBasalt.json; PFX=$XM/local/prefix
-SO=$XM/deps/mesa-inst/lib/x86_64-linux-gnu/libvulkan_radeon.so; ICDRT=${ICD%.x86_64.json}-rt.x86_64.json
+SO=$XM/deps/mesa-inst/lib/x86_64-linux-gnu/libvulkan_radeon.so; ICDRT=${ICD%.x86_64.json}-rt.x86_64.json; ICDMEM=${ICD%.x86_64.json}-mem.x86_64.json
 fail() { echo "!! $*"; exit 1; }
 if [ "${1:-}" = --undo ]; then
   pgrep -f '[v]ictory[.]exe[^ ]* run' >/dev/null && fail "the game runs: stop it first (port-stop.sh)"
-  rm -f "$APPS"/port-kit-{play,safe,stop,logs,launcher}.desktop "$XM/run.conf" "$K/port.conf" "$ICD" "$ICDRT" "$VKJ" "$K/install-wine.log"; rm -rf "$PFX"
+  rm -f "$APPS"/port-kit-{play,safe,stop,logs,launcher}.desktop "$XM/run.conf" "$K/port.conf" "$ICD" "$ICDRT" "$ICDMEM" "$VKJ" "$K/install-wine.log"; rm -rf "$PFX"
   echo "undone: menu entries, settings, driver lists and the Wine prefix removed. Kept: $K/data (saves), the shader cache, $K/logs"; exit 0
 fi
 GAME=; PROTON=; CACHE=
@@ -31,6 +31,7 @@ printf 'PROTON=%s\nGAME=%s\nWINE_PX=%s\n' "$PROTON" "$GAME" "$K/bin/wine-px" > "
 printf 'PORT_CACHE=%s\n' "$CACHE" > "$K/port.conf"
 sed "s|\"library_path\": *\"[^\"]*\"|\"library_path\": \"$SO\"|" "$ICD.in" > "$ICD"
 sed "s|\"library_path\": *\"[^\"]*\"|\"library_path\": \"${SO%.so}-rt.so\"|" "$ICD.in" > "$ICDRT"   # --rt: RADV with the RT node test
+sed "s|\"library_path\": *\"[^\"]*\"|\"library_path\": \"${SO%.so}-mem.so\"|" "$ICD.in" > "$ICDMEM"   # --seriesx-mem: -rt + RADV_PORT_APU_BUDGET
 # third-party DLLs: fetched from their official places, never shipped (NOTICE.md)
 fetch() { [ -f "$3" ] && echo "$2  $3" | sha256sum -c --status && return 0; mkdir -p "$(dirname "$3")"; echo "== downloading $(basename "$3")"
   curl -fL --retry 3 -sS -o "$3.part" "$1" && echo "$2  $3.part" | sha256sum -c --status || fail "download failed or not the expected file: $1"; mv "$3.part" "$3"; }

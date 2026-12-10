@@ -5,7 +5,7 @@
 # Run again at any time (after a reboot it continues where it stopped). Without a kit next to it (e.g.
 # bash <(curl -fsSL .../setup.sh)) it first downloads the kit into <--into, default ~>/xmem-apu-kit. Manual steps: SETUP.md.
 set -u
-KITVER=10.14; REPO=Magazem/Xmem-APU; PV=GE-Proton11-16
+KITVER=10.15; REPO=Magazem/Xmem-APU; PV=GE-Proton11-16
 PSHA=ea6d7c8b0f9f1bda56d89887674491cdf23f197b23be6c559e932469c47216dd321ca2bc7d12d4f63bc985e2e9b390464749bbb421b7d30026fa4b8fda264822
 say() { echo "== $*"; }; fail() { echo "!! $*"; exit 1; }
 ask() { local a; { read -rp "$1" a < /dev/tty; } 2>/dev/null || { a=${2:-}; echo "(no terminal: '$a')" >&2; }; echo "$a"; }   # $2 = answer without a terminal
@@ -19,7 +19,7 @@ if [ ! -f "$K/play/port-install.sh" ]; then
   command -v zstd >/dev/null || { say "installing zstd (sudo)"; sudo apt-get install -y zstd || fail "could not install zstd"; }
   T=xmem-apu-kit-$KITVER.tar.zst; U=https://github.com/$REPO/releases/download/v$KITVER; mkdir -p "$INTO" || fail "cannot make $INTO"
   [ -e "$INTO/xmem-apu-kit" ] && fail "$INTO/xmem-apu-kit exists: run bash $INTO/xmem-apu-kit/setup.sh"
-  say "downloading the kit $KITVER (~250 MB)"
+  say "downloading the kit $KITVER (~70 MB)"
   (cd "$INTO" && curl -fL --retry 3 -o "$T" "$U/$T" && curl -fsSL -o "$T.sha256" "$U/$T.sha256" && sha256sum -c "$T.sha256") || fail "kit download failed or damaged"
   tar --zstd -xf "$INTO/$T" -C "$INTO" && rm -f "$INTO/$T" "$INTO/$T.sha256" || fail "unpack failed"
   exec bash "$INTO/xmem-apu-kit/setup.sh" "$@"

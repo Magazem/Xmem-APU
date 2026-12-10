@@ -78,8 +78,10 @@ CHOICES = [
         ("full", "Full screen", "Default. Alt+Tab or the Super key leaves it for a moment.", ""),
         ("window", "Window", "A normal window with a title bar.", "")]),
     ("console", "Console profile", "Performance", 0, [
-        ("s", "Series S", "Default. The cleanest picture on a Radeon 880M.", ""),
+        ("auto", "This machine's", "Default. Series S on a 32 GB machine; Series X with more memory on 48 GB or more (untested on such machines). port-env.sh shows what this machine gets.", ""),
+        ("s", "Series S", "The cleanest picture on a 32 GB Radeon 880M machine.", ""),
         ("x", "Series X", "On a Radeon 880M Series X wants more graphics memory than it gets: expect some texture patches (purple, orange or dark), more often while driving. Series S gives the cleanest picture.", "0 %"),
+        ("xmem", "Series X, more memory", "Series X with more graphics memory for its textures: far fewer texture patches. On a 32 GB machine it uses nearly all graphics memory, so the memory guard may close the game in a heavy scene.", "0 %"),
         ("x4k", "Series X 4K", "Series X at 4K output, for much stronger machines. On a Radeon 880M: the same texture patches as Series X, and about half the frames.", "-50 %")]),
     ("fg", "Frame generation (test)", "Performance", 0, [
         ("off", "Off", "Default.", ""),
@@ -122,7 +124,7 @@ DEFAULT.update(scale="0.5", textures="1024", lod="1.0", light="0.8", gi="0", pow
 # Quick presets set the picture and performance rows only (not controls or advanced).
 PRESETS = {
     "Fast": dict(scale="0.5", upscaler="game", output="native", textures="1024", lod="0.5", gi="0", rt="off", console="s", power="40"),
-    "Balanced": dict(scale="0.5", upscaler="game", output="native", textures="1024", lod="1.0", gi="0", rt="off", console="s", power="35"),
+    "Balanced": dict(scale="0.5", upscaler="game", output="native", textures="1024", lod="1.0", gi="0", rt="off", console="auto", power="35"),
     "Quality": dict(scale="0.67", upscaler="fsr4", output="native", textures="2048", lod="1.0", gi="1", rt="off", console="s", power="40"),
     "Strong PC": dict(scale="0.5", upscaler="fsr4", output="native", textures="2048", lod="1.0", gi="2", rt="on", console="x4k", power="35"),
 }
@@ -168,7 +170,7 @@ def flags(s):
     f += ["--invert-y"] if s["invert"] == "on" else []
     f += {"native": ["--native"], "kit": ["--keys=kit"]}.get(s["keys"], [])   # E156: larp = play-linux default
     f += {"fsr": ["--fsr"], "fsr4": ["--fsr4"]}.get(s["upscaler"], [])
-    f += {"x": ["--seriesx"], "x4k": ["--seriesx4k"], "xmem": ["--seriesx-mem"]}.get(s["console"], [])
+    f += {"s": ["--seriess"], "x": ["--seriesx"], "x4k": ["--seriesx4k"], "xmem": ["--seriesx-mem"]}.get(s["console"], [])   # auto: port-env's default
     f += {"lite": ["--rt-lite"], "fast": ["--rt-fast"], "on": ["--rt"], "full": ["--rt-full"]}.get(s["rt"], [])
     f += {"kit106": ["--kit106"], "kit105": ["--kit105"], "kit104": ["--kit104"], "kit101": ["--kit101"], "classic": ["--classic"]}.get(s["kit"], [])
     f += ["--no-cube-fix"] if s["cube"] == "off" else []

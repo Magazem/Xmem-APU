@@ -40,6 +40,7 @@ sys=$X/local/prefix/drive_c/windows/system32
 for f in d3d12.dll d3d12core.dll dxgi.dll; do [ -f "$sys/$f" ] || { no "Wine prefix lacks our $f: run port-install.sh again"; break; }; done
 for f in "$X/deps/dxc/dxil.dll" "$X/deps/dxc/dxcompiler.dll" "$K/fsr/amd_fidelityfx_upscaler_dx12.dll" "$K/fsr/amd_fidelityfx_framegeneration_dx12.dll"; do [ -f "$f" ] || { no "downloaded file missing ($(basename "$f")): run port-install.sh again (needs internet)"; break; }; done
 [ -f "${SO%.so}-rt.so" ] && [ -f "${ICD%.x86_64.json}-rt.x86_64.json" ] || no "the ray-tracing driver files are missing: run port-install.sh again"
+[ -f "${SO%.so}-mem.so" ] && [ -f "${ICD%.x86_64.json}-mem.x86_64.json" ] || no "the Series X more-memory driver files are missing: run port-install.sh again"
 # 5. kit files unchanged
 if [ "$QUICK" = 1 ]; then skip "kit md5s (quick)"
 elif [ -f "$K/MANIFEST.txt" ]; then (cd "$K" && sha256sum -c --quiet MANIFEST.txt >/dev/null 2>&1) && ok "kit files match MANIFEST.txt" || no "kit files changed or damaged: $(cd "$K" && sha256sum -c --quiet MANIFEST.txt 2>/dev/null | head -3 | tr '\n' ' ')"

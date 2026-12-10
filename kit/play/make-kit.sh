@@ -1,5 +1,5 @@
 #!/bin/bash
-# make-kit.sh <out-dir> : build the Xmem-APU kit folder from a working Port machine (the kit10.14 file set).
+# make-kit.sh <out-dir> : build the Xmem-APU kit folder from a working Port machine (the kit10.15 file set).
 # Reads ~/port-linux (exes, RADV, vkd3d, xmem scripts) and this repo (kit/play scripts, README, SETUP, LICENSE, NOTICE).
 # Writes only <out-dir>. Never copies game files, saves, shader caches, the Wine prefix, GE-Proton or third-party DLLs
 # (DXC, dxgi, d3dcompiler_47, FidelityFX: port-install.sh downloads them). Build paths in the binaries are renamed (same
@@ -9,7 +9,7 @@ W=$HOME/port-linux; X=$W/xmem; S=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 [ -e "$O" ] && { echo "$O exists: remove it first"; exit 1; }
 D=$W/diag/victory.exe; M=$O/xmem/deps/mesa-inst
 mkdir -p "$O"/{bin,dlls,play,vkbasalt/layer,xmem/tools,xmem/config} "$M/lib/x86_64-linux-gnu" "$M/share/vulkan/icd.d"
-# exes (play-linux.sh kit10.14: menu / RT / FSR 4 / FG lines, their KB/M twins, the car mask) = patches/xmem chains (build.md)
+# exes (play-linux.sh kit10.14/10.15: menu / RT / FSR 4 / FG lines, their KB/M twins, the car mask) = patches/xmem chains (build.md)
 while read -r kit src; do cp "$D.$src" "$O/bin/$kit.exe"; done <<'EOF'
 victory menu106-d5f00c45314c
 victory-rt bvhmenu108-1e6589904585
@@ -23,6 +23,7 @@ victory-fg-carmask fgdkbm163b-9e5574b9f09e
 EOF
 cp "$W/stepB/radv/libvulkan_radeon.so.e84" "$M/lib/x86_64-linux-gnu/libvulkan_radeon.so"        # patches/mesa 01+02
 cp "$W/stepB/radv/libvulkan_radeon.so.e140" "$M/lib/x86_64-linux-gnu/libvulkan_radeon-rt.so"    # + 03
+cp "$W/stepB/radv/libvulkan_radeon.so.e144" "$M/lib/x86_64-linux-gnu/libvulkan_radeon-mem.so"   # + 04 (--seriesx-mem)
 cp -a "$X/deps/mesa-inst/lib/x86_64-linux-gnu/"libdrm.so* "$X/deps/mesa-inst/lib/x86_64-linux-gnu/"libdrm_amdgpu.so* "$M/lib/x86_64-linux-gnu/"
 cp -r "$X/deps/mesa-inst/share/drirc.d" "$M/share/"
 cp "$X/deps/mesa-inst/share/vulkan/icd.d/radeon_icd.x86_64.json" "$M/share/vulkan/icd.d/radeon_icd.x86_64.json.in"

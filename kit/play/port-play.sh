@@ -1,12 +1,15 @@
 #!/bin/bash
-# port-play.sh [--safe] [--seriess|--seriesx|--seriesx4k] [--fsr4] [--scale=S] [--lod=L] [--sharpen=off|S] [--textures=auto|1024|2048|4096]
+# port-play.sh [--safe] [--seriess|--seriesx|--seriesx-mem|--seriesx4k] [--fsr4] [--scale=S] [--lod=L] [--sharpen=off|S] [--textures=auto|1024|2048|4096]
 #   [--gi=0|1|2|3] [--rt] [--windowed] [--native] [--mouse=S] [--invert-y] [--light=A] [--panel=off|small|full] [--output=native|WxH]
 #   [--no-flickerfix] [--no-hangfix] [--no-feed] [--no-cube-fix] [--fg] [--fg-carmask[=find|1|cx,cy,rx,ry,f]] [--kbm] [--mouse-camera=direct|stick]
 #   [--rt-lite|--rt-fast|--rt-full] [--prompts=auto|keyboard|xbox|playstation] [--keys=larp|kit] [--no-mq] [--print]
-# The portable kit's start: kit10.14's game line (play-linux.sh, its current lines only) with
+# The portable kit's start (kit10.15): kit10.14's game line + --seriesx-mem (play-linux.sh, its current lines only) with
 # kit-relative paths and memory settings derived from this machine (port-env.sh). No mounts, no save seeding, no power changes
 # (the machine's own limits stay), no kit restore. Layout and first start: README.md. Settings as in PLAY-LINUX.md, except:
-#   profile   : the chip's default (port-env.sh: Series S; Series X on gfx1151) unless --seriess/--seriesx/--seriesx4k
+#   profile   : the machine's default (port-env.sh: Series S on 32 GB; Series X + more memory on 48 GB or more and on gfx1151)
+#               unless --seriess/--seriesx/--seriesx-mem/--seriesx4k
+#   --seriesx-mem: Series X with more card memory: RADV -mem (.e144) with RADV_PORT_APU_BUDGET=1 (the card's budget gets all free
+#               memory, not 2/3) and port-env's XM cap (10240 on 32 GB: play-linux.sh --seriesx-mem)
 #   --safe    : Series S, textures auto, the game's own lighting, no FSR/sharpening/ray tracing/draw distance, latency 1, a window,
 #               card cap 1 GiB lower. Shader-key switches stay as in the normal start (else a second full shader make).
 #   --print   : print the settings and the game's line, then exit (no checks, copies or start)
@@ -19,11 +22,11 @@ say() { echo "== $*"; }
 fail() { echo "!! $*"; [ -t 0 ] && read -rp "Press Enter to close." _; exit 1; }
 inr() { awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v ~ /^[0-9.]+$/ && v + 0 >= lo && v + 0 <= hi) }'; }
 source "$P/port-env.sh"; port_env
-PROF=$PE_DEF_PROFILE; TEX=$PE_DEF_TEX; GI=$PE_DEF_GI
+PROF=$PE_DEF_PROFILE; XMEM=$PE_DEF_XMEM; TEX=$PE_DEF_TEX; GI=$PE_DEF_GI
 SCALE=0.5; LODV=1.0; SHARP=off; FULL=1; NATIVE=0; FLICKER=1; MOUSE=1.0; INVERT=0; AMB=0.8; PANEL=off; OUT=native
 PRINT=0; HANGFIX=1; FEED=1; FSR=0; RT=0; SAFE=0; NCUBE=1; FG=0; KB=0; MCAM=direct; CARM=; RTFAST=0; RTLITE=0; RTFULL=0; PROMPTS=auto; KEYS=larp; MQ=512
 for a in "$@"; do case $a in
-  --safe) SAFE=1;; --seriess) PROF=seriess;; --seriesx) PROF=seriesx;; --seriesx4k) PROF=seriesx4k;; --fsr4) FSR=4;;
+  --safe) SAFE=1;; --seriess) PROF=seriess XMEM=0;; --seriesx) PROF=seriesx XMEM=0;; --seriesx-mem) PROF=seriesx XMEM=1;; --seriesx4k) PROF=seriesx4k XMEM=0;; --fsr4) FSR=4;;
   --mouse=*) MOUSE=${a#*=};; --invert-y) INVERT=1;; --light=*) AMB=${a#*=};; --panel=*) PANEL=${a#*=};; --output=*) OUT=${a#*=};;
   --print) PRINT=1;; --no-hangfix) HANGFIX=0;; --no-feed) FEED=0;; --gi=*) GI=${a#*=};; --rt) RT=1;;
   --scale=*) SCALE=${a#*=};; --lod=*) LODV=${a#*=};; --sharpen=*) SHARP=${a#*=};; --textures=*) TEX=${a#*=};;
@@ -32,7 +35,7 @@ for a in "$@"; do case $a in
   --rt-fast) RT=1; RTFAST=1;; --rt-lite) RT=1; RTFAST=1; RTLITE=1;; --rt-full) RT=1; RTFULL=1;; --prompts=*) PROMPTS=${a#*=};; --keys=*) KEYS=${a#*=};;
   --no-mq) MQ=0;; --power=*) ;;   # --power: the launcher's row; the kit never changes power limits
   *) fail "unknown option $a";; esac; done
-[ "$SAFE" = 1 ] && { PROF=seriess TEX=auto GI=1 FSR=0 SHARP=off RT=0 LODV=1.0 FEED=0 FULL=0 FG=0 KB=0 CARM=; }
+[ "$SAFE" = 1 ] && { PROF=seriess XMEM=0 TEX=auto GI=1 FSR=0 SHARP=off RT=0 LODV=1.0 FEED=0 FULL=0 FG=0 KB=0 CARM=; }
 case $PROMPTS in auto|keyboard|xbox|playstation) ;; *) fail "--prompts=$PROMPTS: expected auto, keyboard, xbox or playstation";; esac
 case $MCAM in direct|stick) ;; *) fail "--mouse-camera=$MCAM: expected direct or stick";; esac
 case $KEYS in larp|kit) ;; *) fail "--keys=$KEYS: expected larp or kit";; esac
@@ -46,7 +49,7 @@ inr "$AMB" 0.2 1.5 || fail "--light=$AMB: expected 0.2 to 1.5"
 case $PANEL in off) PANELV=0;; small) PANELV=compact;; full) PANELV=1;; *) fail "--panel=$PANEL: expected off, small or full";; esac
 case $OUT in native|1280x720|1664x936|1920x1080|2560x1440|3840x2160) ;; *) fail "--output=$OUT: expected native or 1280x720, 1664x936, 1920x1080, 2560x1440, 3840x2160";; esac
 # memory settings for the profile (port-env.sh; Docs/research/2026-12-06-portable-kit.md section 3)
-case $PROF in seriess) CAP=$PE_CAP_S W=${PE_WHY_S:-};; seriesx) CAP=$PE_CAP_X W=${PE_WHY_X:-};; seriesx4k) CAP=$PE_CAP_X4 W=${PE_WHY_X4:-};; esac
+case $PROF$XMEM in seriess0) CAP=$PE_CAP_S W=${PE_WHY_S:-};; seriesx0) CAP=$PE_CAP_X W=${PE_WHY_X:-};; seriesx1) CAP=$PE_CAP_XM W=${PE_WHY_XM:-};; seriesx4k0) CAP=$PE_CAP_X4 W=${PE_WHY_X4:-};; esac
 [ "$CAP" = no ] && fail "$PROF is not possible on this machine: $W$([ -n "$PE_RAISE" ] && echo ". port-gtt.sh (sudo, reboot) raises the GTT limit so it fits")$([ "$PROF" != seriess ] && echo '. Or start with --seriess')"
 [ "$SAFE" = 1 ] && [ "$CAP" != none ] && CAP=$(( CAP - 1024 ))
 [ "$SAFE" = 1 ] && [ "$CAP" != none ] && [ "$CAP" -lt "$PE_MINCAP" ] && CAP=$PE_MINCAP
@@ -60,6 +63,7 @@ B=victory; if [ "$FG" = 1 ]; then B=victory-fg; elif [ "$FSR" = 4 ]; then B=vict
 [ "$KB" = 1 ] && B=$B-kbm; [ -n "$CARM" ] && B=victory-fg-carmask
 EXE=$K/bin/$B.exe; CARD=$RT   # every --rt line traces on the card's RT unit (RADV -rt, BVH_HW below)
 ICD=$XM/deps/mesa-inst/share/vulkan/icd.d/radeon_icd.x86_64.json; [ "$CARD" = 1 ] && ICD=$XM/deps/mesa-inst/share/vulkan/icd.d/radeon_icd-rt.x86_64.json
+[ "$XMEM" = 1 ] && ICD=$XM/deps/mesa-inst/share/vulkan/icd.d/radeon_icd-mem.x86_64.json   # .e144 = .e140 + the budget switch (play-linux.sh:299)
 LOD=0; inr "$LODV" 0.05 0.999 && LOD=1
 
 stamp=$(date +%Y%m%d-%H%M%S)
@@ -105,6 +109,7 @@ ARGS+=(VICTORY_PORT_BAKE_ALL=1 VICTORY_PORT_CB_DWORDS=1)
 [ "$PROF" = seriesx ] && ARGS+=(CONSOLE=series-x VICTORY_OUTPUT=1920x1080 VICTORY_PORT_X_UI_BASE=3840x2160)
 [ "$PROF" = seriesx4k ] && ARGS+=(CONSOLE=series-x)
 [ "$PROF" != seriess ] && [ "$CAP" != none ] && ARGS+=(VICTORY_CARD_BUDGET_MB=$CAP)
+[ "$XMEM" = 1 ] && ARGS+=(RADV_PORT_APU_BUDGET=1)   # --seriesx-mem (E144)
 [ "$FSR" = 4 ] && ARGS+=(VICTORY_PLACED_COPIED=1 VICTORY_PORT_FSR31=41 VICTORY_FIDELITYFX_DIR="$(win "$K/fsr")" FSR4_UPGRADE=1)
 ARGS+=(VICTORY_RECORD_HINT=1)
 [ "$GI" != 1 ] && ARGS+=(VICTORY_E88_KNOBS="Z:$P/gi-l$GI.knobs")
@@ -135,9 +140,9 @@ if [ "$SHARP" != off ]; then   # CAS sharpening by vkBasalt (the layer json is w
   else say "sharpening (vkBasalt) not available: playing without it"; SHARP=off; fi
 fi
 read -ra XA <<< "${EXTRA:-}"; ARGS+=("${XA[@]}")
-{ echo "start $(date -Is) portable kit10.14 gpu=${PE_GFX:-?} vram=$PE_VRAM gtt=$PE_GTT ram=$PE_RAM$([ -n "$PE_SIM" ] && echo ' SIMULATED') profile=$PROF cap=$CAP safe=$SAFE addr=$ADDR fsr=$FSR fg=$FG kbm=$KB carmask=$CARM card=$CARD feed=$FEED gi=$GI rt=$RT scale=$SCALE lod=$LODV sharpen=$SHARP textures=$TEX fullscreen=$FULL native=$NATIVE mouse=$MOUSE invert_y=$INVERT light=$AMB panel=$PANEL output=$OUT exe=$(sha256sum "$EXE" 2>/dev/null | cut -c1-12)"; printf '%s\n' "${ARGS[@]}"; } > "$L/settings.txt"
+{ echo "start $(date -Is) portable kit10.15 gpu=${PE_GFX:-?} vram=$PE_VRAM gtt=$PE_GTT ram=$PE_RAM$([ -n "$PE_SIM" ] && echo ' SIMULATED') profile=$PROF xmem=$XMEM cap=$CAP safe=$SAFE addr=$ADDR fsr=$FSR fg=$FG kbm=$KB carmask=$CARM card=$CARD feed=$FEED gi=$GI rt=$RT scale=$SCALE lod=$LODV sharpen=$SHARP textures=$TEX fullscreen=$FULL native=$NATIVE mouse=$MOUSE invert_y=$INVERT light=$AMB panel=$PANEL output=$OUT exe=$(sha256sum "$EXE" 2>/dev/null | cut -c1-12)"; printf '%s\n' "${ARGS[@]}"; } > "$L/settings.txt"
 if [ "$PRINT" = 1 ]; then
-  echo "machine: ${PE_GFX:-?}, carve-out $PE_VRAM MiB, GTT $PE_GTT MiB, RAM $PE_RAM MiB$([ -n "$PE_SIM" ] && echo ' (SIMULATED)'); profile $PROF, card cap $CAP$([ "$SAFE" = 1 ] && echo ', SAFE MODE')"
+  echo "machine: ${PE_GFX:-?}, carve-out $PE_VRAM MiB, GTT $PE_GTT MiB, RAM $PE_RAM MiB$([ -n "$PE_SIM" ] && echo ' (SIMULATED)'); profile $PROF$([ "$XMEM" = 1 ] && echo ' + more memory'), card cap $CAP$([ "$SAFE" = 1 ] && echo ', SAFE MODE')"
   echo "exe: $EXE"; echo "lighting quality: level $GI$([ "$GI" != 1 ] && echo " (play/gi-l$GI.knobs)")$([ "$RT" = 1 ] && echo ", ray tracing on")"
   printf 'line:'; printf ' %q' "$XM/run.sh" play "${ARGS[@]}"; echo
   exit 0
@@ -166,7 +171,7 @@ CR=$K/crashes/$stamp; CDP=$PE_CARD/devcoredump/data   # GPU reset dumps (root on
 ( last=; while sleep 10; do [ -e "$CDP" ] || continue; t=$(sudo -n head -5 "$CDP" 2>/dev/null | grep -m1 '^time:'); [ -n "$t" ] && [ "$t" != "$last" ] || continue
     mkdir -p "$CR"; f=$CR/coredump-$(date +%H%M%S); sudo -n cat "$CDP" > "$f.txt" 2>/dev/null; last=$t; done ) < /dev/null > /dev/null 2>&1 & CW=$!
 trap 'echo; say "stopping"; "$P/port-stop.sh" >/dev/null; mq_restore' INT TERM HUP
-say "starting $PROF$([ "$SAFE" = 1 ] && echo ' in SAFE MODE'): picture $SCALE, textures $TEX, lighting level $GI, card cap $CAP, $([ "$FULL" = 1 ] && echo 'full screen' || echo 'in a window'). Log: $L"
+say "starting $PROF$([ "$XMEM" = 1 ] && echo ' + more memory')$([ "$SAFE" = 1 ] && echo ' in SAFE MODE'): picture $SCALE, textures $TEX, lighting level $GI, card cap $CAP, $([ "$FULL" = 1 ] && echo 'full screen' || echo 'in a window'). Log: $L"
 INH=(); command -v gnome-session-inhibit >/dev/null && INH=(gnome-session-inhibit --inhibit idle --reason "Port: playing")
 "${INH[@]}" "$XM/run.sh" play "${ARGS[@]}" < /dev/null > "$L/stderr.log" 2>&1; rc=$?
 trap - INT TERM HUP; mq_restore

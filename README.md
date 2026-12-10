@@ -14,6 +14,7 @@ kernel 7.0, GNOME, GE-Proton11-16. Other RDNA3/3.5 APUs (780M, 890M, 8060S) shou
 ## What works
 - The game on the Series S profile at 1080p output (render scale 0.5), in our daily play sessions.
 - Memory sized from your machine: the kit reads the carve-out and the GTT limit and sets the texture budget.
+  Machines with 48 GB or more get larger budgets and start on Series X with more memory **[untested on real big hardware]**.
 - Options: AMD FSR 4 upscaling, FSR 3.1 frame generation, ray tracing (full or lite), keyboard + mouse engine
   with direct mouse camera, keyboard button prompts, an in-game F10 menu and F7 first-person view.
 - A heat guard (closes the game above 90 C), save backups before each start, a log bundle for bug reports.
@@ -26,6 +27,7 @@ kernel 7.0, GNOME, GE-Proton11-16. Other RDNA3/3.5 APUs (780M, 890M, 8060S) shou
 | `--fg` | ~20 real, ~40 shown | +45-50 ms input delay |
 | `--rt-lite` / `--rt` | ~17 / ~16.5 | ray-traced lighting; lite = fewer reflections |
 | `--kbm` | 20-22 | direct mouse camera |
+| `--seriesx-mem` | ~17 | Series X with more texture memory: far fewer texture patches than `--seriesx` |
 
 fps depend on the scene; numbers are from our own play sessions, not a benchmark.
 
