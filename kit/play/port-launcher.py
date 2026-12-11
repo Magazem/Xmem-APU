@@ -87,6 +87,9 @@ CHOICES = [
         ("off", "Off", "Default.", ""),
         ("on", "On", "Smoother: about 1.7x the frames shown (real frames -14 %), ~45-50 ms more input lag. Trails behind fast-moving cars at a Radeon 880M's ~15-22 real fps (AMD needs 30+). The counter shows shown + real fps.", "-14 %"),
         ("carmask", "On + car mask (test)", "On, and in a car the real picture is used around your car and on the road under and behind it, so the car leaves no trail or second bumper; the area is found each frame and follows the car in turns and side views (none while the car stands still). Off on foot. Turns on the mouse & keyboard engine (it tells the game's seat).", "-14 %")]),
+    ("pacing", "Frame pacing", "Performance", 0, [
+        ("normal", "Normal", "Default. With frame generation the shown frames come in uneven pairs (one short, one long).", ""),
+        ("steady", "Steady 30 (FG)", "With frame generation on: the game is held at 15 real frames a second, so every shown frame is evenly spaced (30 shown a second, smoother motion), for about 11 % fewer real frames. Does nothing when frame generation is off.", "-11 %")]),
     ("panel", "Frame-rate panel", "Performance", 0, [
         ("off", "Hidden", "Default. F3 shows it during play.", ""),
         ("small", "Small", "A small panel at the top left from the start; F3 hides it.", ""),
@@ -174,7 +177,8 @@ def flags(s):
     f += {"lite": ["--rt-lite"], "fast": ["--rt-fast"], "on": ["--rt"], "full": ["--rt-full"]}.get(s["rt"], [])
     f += {"kit106": ["--kit106"], "kit105": ["--kit105"], "kit104": ["--kit104"], "kit101": ["--kit101"], "classic": ["--classic"]}.get(s["kit"], [])
     f += ["--no-cube-fix"] if s["cube"] == "off" else []
-    f += {"on": ["--fg"], "carmask": ["--fg-carmask"], "ml": ["--fg-ml"]}.get(s["fg"], [])   # play-linux.sh: implies --fsr4, its own frame-generation exe (--fg-ml: 1080p unless Output is set)
+    f += {"on": ["--fg"], "carmask": ["--fg-carmask"], "ml": ["--fg-ml"]}.get(s["fg"], [])
+    f += ["--steady"] if s["pacing"] == "steady" and s["fg"] != "off" else []   # 15 real fps on fixed ticks = even generated/real frames   # play-linux.sh: implies --fsr4, its own frame-generation exe (--fg-ml: 1080p unless Output is set)
     f += ["--no-feed"] if s["feed"] == "off" else []
     f += ["--no-hangfix"] if s["hangfix"] == "off" else []
     f += ["--no-menu"] if s.get("menu") == "off" else []   # E158: F10 menu + F7 first person (play-linux default on)

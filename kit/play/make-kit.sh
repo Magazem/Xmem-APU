@@ -1,5 +1,5 @@
 #!/bin/bash
-# make-kit.sh <out-dir> : build the Xmem-APU kit folder from a working Port machine (the kit10.16 file set).
+# make-kit.sh <out-dir> : build the Xmem-APU kit folder from a working Port machine (the kit10.17 file set).
 # Reads ~/port-linux (exes, RADV, vkd3d, xmem scripts) and this repo (kit/play scripts, README, SETUP, LICENSE, NOTICE).
 # Writes only <out-dir>. Never copies game files, saves, shader caches, the Wine prefix, GE-Proton or third-party DLLs
 # (DXC, dxgi, d3dcompiler_47, FidelityFX: port-install.sh downloads them). Build paths in the binaries are renamed (same
@@ -9,17 +9,17 @@ W=$HOME/port-linux; X=$W/xmem; S=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 [ -e "$O" ] && { echo "$O exists: remove it first"; exit 1; }
 D=$W/diag/victory.exe; M=$O/xmem/deps/mesa-inst
 mkdir -p "$O"/{bin,dlls,play,vkbasalt/layer,xmem/tools,xmem/config} "$M/lib/x86_64-linux-gnu" "$M/share/vulkan/icd.d"
-# exes (kit10.16: menu / RT / FSR 4 / FG lines, their KB/M twins, the car mask; each + 50-menu-caps) = patches/xmem chains (build.md)
+# exes (kit10.17: menu / RT / FSR 4 / FG lines, their KB/M twins, the car mask; each + 50-menu-caps, 60-apu-threads, 61-hair-rows, 62-hair-budget-cap) = patches/xmem chains (build.md)
 while read -r kit src; do cp "$D.$src" "$O/bin/$kit.exe"; done <<'EOF'
-victory menu174-e0934a628f5a
-victory-rt bvhmenu174-984aa42aba29
-victory-fsr4 fsr41kit174-43c77cca948a
-victory-fg fgd174-4882e20e975c
-victory-kbm kbm174-5ca792be0b42
-victory-rt-kbm bvhkbm174-0a8b96e19ff7
-victory-fsr4-kbm fsr4kbm174-b041a27bf2c1
-victory-fg-kbm fgdkbm174-5eb89dfbd9b0
-victory-fg-carmask fgdkbm174cm-4ad8d31c1d71
+victory menu185c-30c56bbfe9fc
+victory-rt bvhmenu185c-c83519904765
+victory-fsr4 fsr41kit185c-172e8db6dcbc
+victory-fg fgd185c-d71c87a9ea84
+victory-kbm kbm185c-379d7a0d9bb7
+victory-rt-kbm bvhkbm185c-70436c4b6ce4
+victory-fsr4-kbm fsr4kbm185c-a321929ce3a1
+victory-fg-kbm fgdkbm185c-cbfda1fb2140
+victory-fg-carmask fgdkbm185cmc-11ff4207ca47
 EOF
 cp "$W/stepB/radv/libvulkan_radeon.so.e84" "$M/lib/x86_64-linux-gnu/libvulkan_radeon.so"        # patches/mesa 01+02
 cp "$W/stepB/radv/libvulkan_radeon.so.e140" "$M/lib/x86_64-linux-gnu/libvulkan_radeon-rt.so"    # + 03

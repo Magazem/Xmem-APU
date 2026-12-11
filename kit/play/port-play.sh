@@ -2,9 +2,9 @@
 # port-play.sh [--safe] [--seriess|--seriesx|--seriesx-mem|--seriesx4k] [--fsr4] [--scale=S] [--lod=L] [--sharpen=off|S] [--textures=auto|1024|2048|4096]
 #   [--gi=0|1|2|3] [--rt] [--windowed] [--native] [--mouse=S] [--invert-y] [--light=A] [--panel=off|small|full] [--output=native|WxH]
 #   [--no-flickerfix] [--no-hangfix] [--no-feed] [--no-cube-fix] [--fg] [--fg-carmask[=find2:w,h,d,warp|find|1|cx,cy,rx,ry,f]] [--kbm] [--mouse-camera=direct|stick]
-#   [--rt-lite|--rt-fast|--rt-full] [--prompts=auto|keyboard|xbox|playstation] [--keys=larp|kit] [--no-mq] [--print]
-# The portable kit's start (kit10.16): kit10.14's game line + --seriesx-mem + F10 menu limits and the menu crash retry
-# (play-linux.sh kit10.22, its current lines only) with
+#   [--rt-lite|--rt-fast|--rt-full] [--prompts=auto|keyboard|xbox|playstation] [--keys=larp|kit] [--no-mq] [--steady] [--print]
+# The portable kit's start (kit10.17): kit10.14's game line + --seriesx-mem + F10 menu limits and the menu crash retry
+# (play-linux.sh kit10.22) + audio decode threads, F10 hair rows (exes) and --steady (play-linux.sh kit10.26, its current lines only) with
 # kit-relative paths and memory settings derived from this machine (port-env.sh). No mounts, no save seeding, no power changes
 # (the machine's own limits stay), no kit restore. Layout and first start: README.md. Settings as in PLAY-LINUX.md, except:
 #   profile   : the machine's default (port-env.sh: Series S on 32 GB; Series X + more memory on 48 GB or more and on gfx1151)
@@ -13,6 +13,8 @@
 #               memory, not 2/3) and port-env's XM cap (10240 on 32 GB: play-linux.sh --seriesx-mem)
 #   --safe    : Series S, textures auto, the game's own lighting, no FSR/sharpening/ray tracing/draw distance, latency 1, a window,
 #               card cap 1 GiB lower. Shader-key switches stay as in the normal start (else a second full shader make).
+#   --steady  : with frame generation only: the game held at 15 real frames a second (VICTORY_FRAME_INTERVAL_MS=66.667), so
+#               generated and real frames are evenly apart (30 shown); costs ~11 % real fps. Ignored without --fg/--fg-carmask.
 #   --print   : print the settings and the game's line, then exit (no checks, copies or start)
 # The derived card cap: VICTORY_CARD_BUDGET_MB per profile (port-env.sh); refused profiles stop with the reason.
 set -u
@@ -25,7 +27,7 @@ inr() { awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v ~ /^[0-9.]+$/ && v
 source "$P/port-env.sh"; port_env
 PROF=$PE_DEF_PROFILE; XMEM=$PE_DEF_XMEM; TEX=$PE_DEF_TEX; GI=$PE_DEF_GI
 SCALE=0.5; LODV=1.0; SHARP=off; FULL=1; NATIVE=0; FLICKER=1; MOUSE=1.0; INVERT=0; AMB=0.8; PANEL=off; OUT=native
-PRINT=0; HANGFIX=1; FEED=1; FSR=0; RT=0; SAFE=0; NCUBE=1; FG=0; KB=0; MCAM=direct; CARM=; RTFAST=0; RTLITE=0; RTFULL=0; PROMPTS=auto; KEYS=larp; MQ=512
+PRINT=0; HANGFIX=1; FEED=1; FSR=0; RT=0; SAFE=0; NCUBE=1; FG=0; KB=0; MCAM=direct; CARM=; RTFAST=0; RTLITE=0; RTFULL=0; PROMPTS=auto; KEYS=larp; MQ=512; STEADY=0
 for a in "$@"; do case $a in
   --safe) SAFE=1;; --seriess) PROF=seriess XMEM=0;; --seriesx) PROF=seriesx XMEM=0;; --seriesx-mem) PROF=seriesx XMEM=1;; --seriesx4k) PROF=seriesx4k XMEM=0;; --fsr4) FSR=4;;
   --mouse=*) MOUSE=${a#*=};; --invert-y) INVERT=1;; --light=*) AMB=${a#*=};; --panel=*) PANEL=${a#*=};; --output=*) OUT=${a#*=};;
@@ -34,7 +36,7 @@ for a in "$@"; do case $a in
   --no-flickerfix) FLICKER=0;; --flickerfix) FLICKER=1;; --windowed) FULL=0;; --native) NATIVE=1;; --fullscreen) FULL=1;;
   --no-cube-fix) NCUBE=0;; --fg) FSR=4; FG=1;; --fg-carmask) FSR=4; FG=1; KB=1; CARM=find2:1.3,3,0,0.5;; --fg-carmask=*) FSR=4; FG=1; KB=1; CARM=${a#*=};; --kbm) KB=1;; --mouse-camera=*) MCAM=${a#*=};;
   --rt-fast) RT=1; RTFAST=1;; --rt-lite) RT=1; RTFAST=1; RTLITE=1;; --rt-full) RT=1; RTFULL=1;; --prompts=*) PROMPTS=${a#*=};; --keys=*) KEYS=${a#*=};;
-  --no-mq) MQ=0;; --power=*) ;;   # --power: the launcher's row; the kit never changes power limits
+  --no-mq) MQ=0;; --steady) STEADY=1;; --power=*) ;;   # --power: the launcher's row; the kit never changes power limits
   *) fail "unknown option $a";; esac; done
 [ "$SAFE" = 1 ] && { PROF=seriess XMEM=0 TEX=auto GI=1 FSR=0 SHARP=off RT=0 LODV=1.0 FEED=0 FULL=0 FG=0 KB=0 CARM=; }
 case $PROMPTS in auto|keyboard|xbox|playstation) ;; *) fail "--prompts=$PROMPTS: expected auto, keyboard, xbox or playstation";; esac
@@ -141,8 +143,9 @@ if [ "$SHARP" != off ]; then   # CAS sharpening by vkBasalt (the layer json is w
     ARGS+=(VK_ADD_LAYER_PATH="$VKB/layer" VK_LOADER_LAYERS_ENABLE=VK_LAYER_VKBASALT_post_processing ENABLE_VKBASALT=1 VKBASALT_CONFIG_FILE="$L/vkbasalt.conf")
   else say "sharpening (vkBasalt) not available: playing without it"; SHARP=off; fi
 fi
+[ "$STEADY" = 1 ] && [ "$FG" = 1 ] && ARGS+=(VICTORY_FRAME_INTERVAL_MS=66.667)   # --steady: 15 real fps on fixed ticks (play-linux.sh kit10.23)
 read -ra XA <<< "${EXTRA:-}"; ARGS+=("${XA[@]}")
-{ echo "start $(date -Is) portable kit10.16 gpu=${PE_GFX:-?} vram=$PE_VRAM gtt=$PE_GTT ram=$PE_RAM$([ -n "$PE_SIM" ] && echo ' SIMULATED') profile=$PROF xmem=$XMEM cap=$CAP safe=$SAFE addr=$ADDR fsr=$FSR fg=$FG kbm=$KB carmask=$CARM card=$CARD feed=$FEED gi=$GI rt=$RT scale=$SCALE lod=$LODV sharpen=$SHARP textures=$TEX fullscreen=$FULL native=$NATIVE mouse=$MOUSE invert_y=$INVERT light=$AMB panel=$PANEL output=$OUT exe=$(sha256sum "$EXE" 2>/dev/null | cut -c1-12)"; printf '%s\n' "${ARGS[@]}"; } > "$L/settings.txt"
+{ echo "start $(date -Is) portable kit10.17 gpu=${PE_GFX:-?} vram=$PE_VRAM gtt=$PE_GTT ram=$PE_RAM$([ -n "$PE_SIM" ] && echo ' SIMULATED') profile=$PROF xmem=$XMEM cap=$CAP safe=$SAFE addr=$ADDR fsr=$FSR fg=$FG kbm=$KB carmask=$CARM steady=$STEADY card=$CARD feed=$FEED gi=$GI rt=$RT scale=$SCALE lod=$LODV sharpen=$SHARP textures=$TEX fullscreen=$FULL native=$NATIVE mouse=$MOUSE invert_y=$INVERT light=$AMB panel=$PANEL output=$OUT exe=$(sha256sum "$EXE" 2>/dev/null | cut -c1-12)"; printf '%s\n' "${ARGS[@]}"; } > "$L/settings.txt"
 if [ "$PRINT" = 1 ]; then
   echo "machine: ${PE_GFX:-?}, carve-out $PE_VRAM MiB, GTT $PE_GTT MiB, RAM $PE_RAM MiB$([ -n "$PE_SIM" ] && echo ' (SIMULATED)'); profile $PROF$([ "$XMEM" = 1 ] && echo ' + more memory'), card cap $CAP$([ "$SAFE" = 1 ] && echo ', SAFE MODE')"
   echo "exe: $EXE"; echo "lighting quality: level $GI$([ "$GI" != 1 ] && echo " (play/gi-l$GI.knobs)")$([ "$RT" = 1 ] && echo ", ray tracing on")"
@@ -197,11 +200,15 @@ ls "$L"/*.crash.log >/dev/null 2>&1 && say "the game CRASHED (log copied to $L):
 grep -q 'no frame begun' "$L/stderr.log" && say "the game HUNG (report in $L/stderr.log)"
 say "game ended (rc=$rc). Saves: $DATA/7952987A/saves. Log: $L"
 # a crash in the first 3 min of a start whose F10 menu file differs from the one the last good start (>= 60 s, no crash log)
-# booted with -> the file is put aside and the game starts once more without it (some top settings crash the game while it starts)
-if [ -n "$PMS" ]; then el=$(( $(date +%s) - t0 )); cl=$(ls "$L"/*.crash.log 2>/dev/null | head -1)
+# booted with -> the file is put aside and the game starts once more without it (some top settings crash the game while it starts).
+# The 3 min count from the menu's first apply (the time stamp of the log line after 'menu: first settings apply'), not from the
+# launch: a first start makes pipelines for ~7 min before the menu applies. No such line: from the launch.
+mt() { local ts; ts=$(awk '/menu: first settings apply/ {f=1; next} f && /^20[0-9-]+T[0-9:.]+Z/ {print $1; exit}' "$L/stderr.log" 2>/dev/null)
+  [ -n "$ts" ] && date -d "$ts" +%s 2>/dev/null || echo "$t0"; }
+if [ -n "$PMS" ]; then el=$(( $(date +%s) - $(mt) )); cl=$(ls "$L"/*.crash.log 2>/dev/null | head -1)
   if [ -z "$cl" ] && [ "$el" -ge 60 ]; then echo "$PMS" > "$MOK.tmp" && mv "$MOK.tmp" "$MOK"
   elif [ -n "$cl" ] && [ "$el" -lt 180 ] && [ "$PMS" != "$(cat "$MOK" 2>/dev/null)" ] && [ -z "${PORT_MENU_RETRY:-}" ] && [ -f "$PMF" ]; then
-    A=$PMF.crash-$(date +%Y%m%d-%H%M%S); mv "$PMF" "$A"; echo "menu retry: crash after $el s with new F10 menu settings, $PMF -> $A" >> "$L/settings.txt"
+    A=$PMF.crash-$(date +%Y%m%d-%H%M%S); mv "$PMF" "$A"; echo "menu retry: crash $el s after the menu applied, with new F10 menu settings, $PMF -> $A" >> "$L/settings.txt"
     say "!! the game CRASHED while starting with your new F10 menu settings: they are put aside ($A); starting again ONCE with the game's own settings (F10 can set them again)"
     pp_restore; sleep 5; PORT_MENU_RETRY=1 exec bash "$0" "$@"
   fi

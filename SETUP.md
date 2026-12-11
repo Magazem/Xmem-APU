@@ -1,6 +1,6 @@
 # Setup: a machine like ours
 
-`bash xmem-apu-kit/setup.sh` (kit 10.16) does steps 1-3, 5 and 6 for you. This page is the manual way.
+`bash xmem-apu-kit/setup.sh` (kit 10.17) does steps 1-3, 5 and 6 for you. This page is the manual way.
 
 Our machine: Ryzen AI 9 365 / Radeon 880M, 32 GB RAM, Ubuntu 24.04, kernel 7.0, GNOME. Steps marked **(root)**
 change the system; each has an undo.
@@ -74,6 +74,7 @@ Add them to the command or edit the menu entry. `--print` shows the settings wit
 | `--rt` / `--rt-lite` / `--rt-fast` | ray-traced lighting; lite skips water/glass reflections; fast traces distant shadows once |
 | `--kbm` | keyboard + mouse engine: direct mouse camera, mouse on the map (`--mouse-camera=stick` for the old feel) |
 | `--fg-carmask` | `--fg --kbm` + in a car the real picture over your car and the road under and behind it, so the car leaves no trail (test; `=find` older car-only mask, `=1` fixed ellipse) |
+| `--steady` | with `--fg`/`--fg-carmask`: 15 real / 30 shown fps, evenly spaced (~11 % fewer real frames) |
 | `--seriesx`, `--seriesx4k` | Series X profile (needs more memory; `port-env.sh` tells if it fits) |
 | `--seriesx-mem` | Series X with more texture memory (RADV gives the game all free memory): far fewer texture patches; on 32 GB the GTT runs near the guard |
 | `--scale=0.5..1`, `--output=WxH` | render scale; output size (default: screen size) |
@@ -82,7 +83,8 @@ Add them to the command or edit the menu entry. `--print` shows the settings wit
 | `--safe` | Series S, safe defaults, in a window: try it first when something goes wrong |
 
 Keys: F10 in-game menu, F7 first-person view, F3 stats panel. Key sheet: `play/keys/keys.png`.
-F10 offers sun/local shadows up to high and draw distances up to 2 (higher values in the file are lowered). If the game
+F10 offers sun/local shadows up to high and draw distances up to 2 (higher values in the file are lowered), and hair
+simulation, hair memory (up to medium) and fur quality (the game's own: low). If the game
 crashes while starting with new F10 settings, `port-play.sh` puts them aside and starts once more without them.
 A controller works next to the keyboard.
 

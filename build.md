@@ -15,8 +15,10 @@ PROFILE=diag ./build.sh                          # -> target/x86_64-pc-windows-m
 `setup.sh sdk` downloads Microsoft's CRT and Windows SDK with [xwin](https://github.com/Jake-Shadle/xwin) and asks you to
 accept Microsoft's licence. Nothing from it is shipped. We build with the `diag` profile (release + diagnostics).
 
-Each exe in the kit is one patch chain on a fresh copy of the base tree (apply in this order), then `50-menu-caps` on
-every line (F10 menu limits; on the KB/M lines it applies with a 1-line offset):
+Each exe in the kit is one patch chain on a fresh copy of the base tree (apply in this order), then on every line
+`50-menu-caps` (F10 menu limits; on the KB/M lines with a 1-line offset), `60-apu-threads` (upstream 05604e2: audio
+decoded on threads of ours, `VICTORY_APU_THREADS=0` = the old way) `61-hair-rows` (F10 hair and fur rows;
+`61-hair-rows-kbm` on the KB/M lines) and `62-hair-budget-cap` (hair memory stops at medium):
 
 | Kit file | Start option | Patches after `00-base` |
 |---|---|---|

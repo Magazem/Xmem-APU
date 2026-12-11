@@ -5,7 +5,7 @@
 # Run again at any time (after a reboot it continues where it stopped). Without a kit next to it (e.g.
 # bash <(curl -fsSL .../setup.sh)) it first downloads the kit into <--into, default ~>/xmem-apu-kit. Manual steps: SETUP.md.
 set -u
-KITVER=10.16; REPO=Magazem/Xmem-APU; PV=GE-Proton11-16
+KITVER=10.17; REPO=Magazem/Xmem-APU; PV=GE-Proton11-16
 PSHA=ea6d7c8b0f9f1bda56d89887674491cdf23f197b23be6c559e932469c47216dd321ca2bc7d12d4f63bc985e2e9b390464749bbb421b7d30026fa4b8fda264822
 say() { echo "== $*"; }; fail() { echo "!! $*"; exit 1; }
 ask() { local a; { read -rp "$1" a < /dev/tty; } 2>/dev/null || { a=${2:-}; echo "(no terminal: '$a')" >&2; }; echo "$a"; }   # $2 = answer without a terminal

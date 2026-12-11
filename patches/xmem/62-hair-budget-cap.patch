@@ -1,0 +1,13 @@
+--- a/crates/victory-hle/src/port_menu.rs
++++ b/crates/victory-hle/src/port_menu.rs
+@@ -86,7 +86,9 @@
+ /// shadows 'ultra' each crash the title while it starts (int3 at victory-image+0x2219650, 3/3 + bisect); 'high' boots.
+ /// The distance rows stop at 2: at 4 the owner saw white untextured surfaces. A file value above a cap is taken as the top
+ /// offered one (Docs/research/2026-12-10-f10-crash.md).
+-const PROVEN: &[(&str, usize)] = &[("sun_shadows", 3), ("local_shadows", 3), ("lod_scale", 6), ("grass_lod", 6), ("texture_distance", 6)];
++/// Port (E185, 12-11): hair memory budget stops at medium: high together with the top rows above crashes the title at Game
++/// Init (3/3); high alone boots, and medium with the top rows boots (Docs/research/2026-12-10-public-release.md, E185).
++const PROVEN: &[(&str, usize)] = &[("sun_shadows", 3), ("local_shadows", 3), ("lod_scale", 6), ("grass_lod", 6), ("texture_distance", 6), ("hair_budget", 2)];
+ 
+ fn offered(s: &Setting) -> usize {
+     PROVEN.iter().find(|p| p.0 == s.key).map_or(s.choices.len(), |p| p.1)
