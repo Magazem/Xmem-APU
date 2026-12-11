@@ -1,6 +1,6 @@
 # Setup: a machine like ours
 
-`bash xmem-apu-kit/setup.sh` does steps 1-3, 5 and 6 for you. This page is the manual way.
+`bash xmem-apu-kit/setup.sh` (kit 10.16) does steps 1-3, 5 and 6 for you. This page is the manual way.
 
 Our machine: Ryzen AI 9 365 / Radeon 880M, 32 GB RAM, Ubuntu 24.04, kernel 7.0, GNOME. Steps marked **(root)**
 change the system; each has an undo.
@@ -55,10 +55,11 @@ Everything stays inside the kit folder, plus four menu entries ("Port: play", "P
 
 ## 7. First start
 `bash xmem-apu-kit/play/port-play.sh` (or "Port: play").
-- First start: the game's shaders are translated (~1 min on an 880M), ~2,700 GPU pipelines are made (~4 min), game
-  world after ~6 min in our test. Short stutters: the rest are made at first use, and the full list is written down.
-- Second start: the ~90,000 pipelines written down are made once before the window opens (~25 min on an 880M;
-  progress every 30 s; if you stop it, the next start resumes). The cache then holds ~17 GB.
+- First start: the game's shaders are translated (~1 min on an 880M), ~2,700 GPU pipelines are made (~7 min), game
+  world after ~10 min in our test. Short stutters: the rest are made at first use, and the full list is written down.
+- Second start: the ~90,000 pipelines written down are made once before the window opens (~30 min on an 880M;
+  progress every 30 s; if you stop it, the next start resumes). Pipelines are made with 2 processes, and a 'performance'
+  power mode is set to 'balanced' meanwhile and put back after (both keep the CPU under the heat guard). The cache then holds ~17 GB.
 - The kit brings no saves: the game opens on its first-run screens. Saves stay in the kit's `data/` folder and are
   backed up before each start (last 3).
 - Later starts take about a minute.
@@ -72,7 +73,7 @@ Add them to the command or edit the menu entry. `--print` shows the settings wit
 | `--fg` | FSR 3.1 frame generation (needs ~30 real fps to feel smooth; adds input delay) |
 | `--rt` / `--rt-lite` / `--rt-fast` | ray-traced lighting; lite skips water/glass reflections; fast traces distant shadows once |
 | `--kbm` | keyboard + mouse engine: direct mouse camera, mouse on the map (`--mouse-camera=stick` for the old feel) |
-| `--fg-carmask` | `--fg --kbm` + a soft mask that follows your car when driving, so its edges leave no trail (test; `=1` fixed ellipse) |
+| `--fg-carmask` | `--fg --kbm` + in a car the real picture over your car and the road under and behind it, so the car leaves no trail (test; `=find` older car-only mask, `=1` fixed ellipse) |
 | `--seriesx`, `--seriesx4k` | Series X profile (needs more memory; `port-env.sh` tells if it fits) |
 | `--seriesx-mem` | Series X with more texture memory (RADV gives the game all free memory): far fewer texture patches; on 32 GB the GTT runs near the guard |
 | `--scale=0.5..1`, `--output=WxH` | render scale; output size (default: screen size) |
@@ -81,11 +82,13 @@ Add them to the command or edit the menu entry. `--print` shows the settings wit
 | `--safe` | Series S, safe defaults, in a window: try it first when something goes wrong |
 
 Keys: F10 in-game menu, F7 first-person view, F3 stats panel. Key sheet: `play/keys/keys.png`.
+F10 offers sun/local shadows up to high and draw distances up to 2 (higher values in the file are lowered). If the game
+crashes while starting with new F10 settings, `port-play.sh` puts them aside and starts once more without them.
 A controller works next to the keyboard.
 
 ## 9. When something goes wrong
 - `bash play/port-logs.sh` packs the last session's logs (user name, host name and paths removed) into one file on the
   Desktop. Attach it to a GitHub issue.
 - "MEMORY GUARD closed the game": GTT nearly full. Use `--safe`, close other programs, or raise the GTT limit (step 2).
-- "HEAT GUARD closed the game": above 90 C for 15 s. Clean vents, use a cooling pad or a quieter power profile.
+- "HEAT GUARD closed the game": above 90 C for 15 s or above 95 C for 4 s. While pipelines were made: start again (made ones are kept). Clean vents, use a cooling pad or a quieter power profile.
 - Rare GPU resets: the kit carries a RADV workaround (on by default); report them with the log bundle.

@@ -1,0 +1,340 @@
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ -x deps -x local -x target xmem-e163fgb/crates/victory-gpu/src/capture.rs xmem-e169fg/crates/victory-gpu/src/capture.rs
+--- xmem-e163fgb/crates/victory-gpu/src/capture.rs	2026-12-06 14:48:24.000000000 +0100
++++ xmem-e169fg/crates/victory-gpu/src/capture.rs	2026-12-10 18:23:34.641687565 +0100
+@@ -201,7 +201,7 @@
+ }
+ 
+ /// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size.
+-fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
++pub(crate) fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
+     let Some(folder) = folder() else { return };
+     // Port E111: VICTORY_PORT_CAPTURE_FULL=1 saves every pixel (full size).
+     let s: u32 = if std::env::var_os("VICTORY_PORT_CAPTURE_FULL").is_some() { 1 } else { 2 };
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ -x deps -x local -x target xmem-e163fgb/crates/victory-gpu/src/framegen/carmask.rs xmem-e169fg/crates/victory-gpu/src/framegen/carmask.rs
+--- xmem-e163fgb/crates/victory-gpu/src/framegen/carmask.rs	2026-12-10 11:50:01.242146816 +0100
++++ xmem-e169fg/crates/victory-gpu/src/framegen/carmask.rs	2026-12-10 18:38:42.678278045 +0100
+@@ -14,6 +14,13 @@
+ //!   down; `ground` 0 = no such test (v7). E163 v9: no mask while the frame's mean motion is under `move_px` render
+ //!   pixels (a car stuck against a wall: the wall is near and still; little motion leaves little trail anyway); 0 = off. An ellipse is fitted to them (mean +- `sigmas` sd, refitted once within 1.5 sd), all on
+ //!   the card, no read back in the frame. A still scene (> 85 % of the samples still) gets no mask: nothing moves, nothing trails.
++//! - `find2` (or `find2:width,height,dither,warp`, E169 v10): `find` plus the ground under and behind the car, where the
++//!   generated frame shows a second bumper and smeared road (the road came out from under the car since the last real
++//!   frame): a capsule `width` car radii wide from half a radius above the car's centre to `height` x radii below it.
++//!   `dither` 1: the edge is a per-frame dither (each pixel all real or all generated, the share = the soft alpha) instead of
++//!   a smooth cross-fade. `warp` (frames, 0 = off): the real frame is moved back along its own motion vectors (FSR: current
++//!   -> previous) by that part of a frame, so the road in the mask sits where the generated road around it sits (no
++//!   half-frame jump at the edge). Defaults 1.3, 3, 1, 0.5.
+ //! - `1` (default fixed shape) or `cx,cy,rx,ry,feather` (fractions of the picture): a fixed ellipse.
+ //!
+ //! `VICTORY_PORT_FG_CARMASK_DEBUG=1` tints the mask so captures show where it is (and, with `find`,
+@@ -32,7 +39,7 @@
+ use crate::host::{Host, HostList, transition};
+ 
+ const SOURCE: &str = r#"
+-#define RS "RootConstants(num32BitConstants=24, b0), DescriptorTable(SRV(t0, numDescriptors=4), UAV(u0))"
++#define RS "RootConstants(num32BitConstants=32, b0), DescriptorTable(SRV(t0, numDescriptors=4), UAV(u0)), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+ cbuffer C : register(b0) {
+     float4 rect;     // the picture in the display, pixels
+     float4 shape;    // fixed ellipse: cx, cy, rx, ry (fractions of the picture)
+@@ -40,7 +47,10 @@
+     float4 find_;    // near depth, still floor^2 (render px^2), inverted depth, grid step
+     float4 grid;     // render width, height, fewest found samples, most still samples (a still scene has no trail)
+     float4 mscale;   // motion vector scale x, y; z = ground threshold, w = least mean motion, render px (E163, 0 = off)
++    float4 ground;   // E169 find2: width, height (car radii; width 0 = no ground part), dither, warp (frames)
++    float4 extra;    // E169: display width, height, frame number
+ };
++SamplerState linear_ : register(s0);
+ Texture2D<float4> real_ : register(t0);
+ Texture2D<float> depth_ : register(t1);
+ Texture2D<float2> motion_ : register(t2);
+@@ -158,10 +168,34 @@
+         sh.xy = (mean + 0.5) * g;
+         sh.zw = max(look.w * sd * g, 0.03);
+     }
+-    float d = length((u - sh.xy) / sh.zw);
+-    float a = 1 - smoothstep(1 - look.x, 1, d);
++    float2 q = (u - sh.xy) / sh.zw;
++    float a = 1 - smoothstep(1 - look.x, 1, length(q));
++    if (ground.x > 0) {
++        // E169: + the ground under and behind the car (a capsule from half a radius above the centre down). Its height is
++        // counted in x radii: seen from behind, the found car is a thin band (sd y 0.04-0.06, E169 dbg leg).
++        float qx = abs(q.x) / ground.x, qy = q.y < 0 ? -2 * q.y : q.y * sh.w / (ground.y * sh.z);
++        a = max(a, (1 - smoothstep(1 - look.x, 1, qx)) * (1 - smoothstep(1 - look.x, 1, qy)));
++    }
+     if (a <= 0) discard;
+-    float3 c = real_.Load(int3(at.xy, 0)).rgb;
++    if (ground.z > 0.5) {
++        // E169: dithered edge (interleaved gradient noise, a new pattern each frame): all real or all generated per pixel.
++        float2 p = at.xy + 5.588238 * fmod(extra.z, 64);
++        if (a <= frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))))) discard;
++        a = 1;
++    }
++    float3 c;
++    if (ground.w != 0) {
++        // E169: S moved back to G's moment along its own motion (render px, current -> previous): G(y) = S(y - w m).
++        float2 r = clamp((at.xy - rect.xy) * grid.xy / rect.zw, 0, grid.xy - 1);
++        float2 m = motion_.Load(int3(int2(r), 0)) * mscale.xy * rect.zw / grid.xy;
++        float2 src = at.xy - ground.w * m;
++        float2 lo = src - rect.xy, hi = rect.xy + rect.zw - src;
++        a *= saturate(min(min(lo.x, lo.y), min(hi.x, hi.y)) / 16);
++        if (a <= 0) discard;
++        c = real_.SampleLevel(linear_, src / extra.xy, 0).rgb;
++    } else {
++        c = real_.Load(int3(at.xy, 0)).rgb;
++    }
+     c = lerp(c, float3(1, 0, 1), 0.4 * look.y);
+     return float4(c, a);
+ }
+@@ -173,11 +207,14 @@
+ /// feather 0.4, floor test 0.006 (E163: a floor 1,300 render rows below the horizon still changes 8/1300 over 8 rows),
+ /// least mean motion 2.5 render px (E163 drive legs: stuck 0.0-1.7, driving 3.9-53).
+ const DEFAULT_FIND: [f32; 6] = [10.0, 1.5, 2.2, 0.4, 0.006, 2.5];
++/// E169 `find2`: ground capsule 1.3 car radii wide, 3 x radii below the centre, dithered edge, warp half a frame.
++const DEFAULT_GROUND: [f32; 4] = [1.3, 3.0, 1.0, 0.5];
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ enum Mode {
+     Fixed([f32; 5]),
+-    Find([f32; 6]),
++    /// The find numbers and E169's ground part (width 0 = none: v9).
++    Find([f32; 6], [f32; 4]),
+ }
+ 
+ static IN_CAR: OnceLock<fn() -> bool> = OnceLock::new();
+@@ -198,7 +235,15 @@
+         return Some(Mode::Fixed(DEFAULT_SHAPE));
+     }
+     if text == "find" {
+-        return Some(Mode::Find(DEFAULT_FIND));
++        return Some(Mode::Find(DEFAULT_FIND, [0.0; 4]));
++    }
++    if text == "find2" {
++        return Some(Mode::Find(DEFAULT_FIND, DEFAULT_GROUND));
++    }
++    if let Some(rest) = text.strip_prefix("find2:") {
++        let g: [f32; 4] = numbers(rest)?;
++        let ok = g[0] > 0.0 && g[1] > 0.0 && (g[2] == 0.0 || g[2] == 1.0) && (-1.0..=1.0).contains(&g[3]);
++        return ok.then_some(Mode::Find(DEFAULT_FIND, g));
+     }
+     if let Some(rest) = text.strip_prefix("find:") {
+         // E163: optional 5th and 6th numbers = the floor test and the least mean motion (0 = off: v7 is `,0,0`).
+@@ -209,7 +254,7 @@
+         let mut f = DEFAULT_FIND;
+         f[..given.len()].copy_from_slice(&given);
+         let ok = f[0] > 0.0 && f[1] > 0.0 && f[2] > 0.0 && (0.0..=1.0).contains(&f[3]) && f[4] >= 0.0 && f[5] >= 0.0;
+-        return ok.then_some(Mode::Find(f));
++        return ok.then_some(Mode::Find(f, [0.0; 4]));
+     }
+     let shape: [f32; 5] = numbers(text)?;
+     let ok = shape.iter().all(|f| (0.0..=1.0).contains(f)) && shape[2] > 0.0 && shape[3] > 0.0;
+@@ -223,7 +268,7 @@
+         let parsed = parse(&text);
+         match parsed {
+             Some(m) => tracing::info!(mode = ?m, seat_reader = IN_CAR.get().is_some(), "E162 frame generation car mask: real frame blended over a soft ellipse while in a car"),
+-            None => tracing::warn!(%text, "E162 VICTORY_PORT_FG_CARMASK wants 1, find[:near_m,floor_px,sigmas,feather[,ground[,move_px]]] or cx,cy,rx,ry,feather; no car mask"),
++            None => tracing::warn!(%text, "E162 VICTORY_PORT_FG_CARMASK wants 1, find[:near_m,floor_px,sigmas,feather[,ground[,move_px]]], find2[:width,height,dither,warp] or cx,cy,rx,ry,feather; no car mask"),
+         }
+         parsed
+     })
+@@ -504,7 +549,7 @@
+     let Some(pass) = pass.as_mut() else { return };
+     let (l, t, w, h) = (rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32);
+     let inputs = match mode {
+-        Mode::Find(_) => match fg.held.as_ref() {
++        Mode::Find(..) => match fg.held.as_ref() {
+             Some(i) => Some(i),
+             None => return,
+         },
+@@ -517,7 +562,7 @@
+         Ok(s) => s,
+         Err(e) => return fail("slot", e),
+     };
+-    let mut c = [0f32; 24];
++    let mut c = [0f32; 32];
+     c[..4].copy_from_slice(&[l, t, w, h]);
+     c[9] = f32::from(u8::from(debug()));
+     let scissor = |x0: f32, y0: f32, x1: f32, y1: f32| windows::Win32::Foundation::RECT {
+@@ -533,7 +578,7 @@
+             c[8] = feather.max(1e-3);
+             scissor(cx - rx, cy - ry, cx + rx, cy + ry)
+         }
+-        Mode::Find([near_m, floor_px, sigmas, feather, ground, move_px]) => {
++        Mode::Find([near_m, floor_px, sigmas, feather, ground, move_px], part) => {
+             let input = inputs.expect("find has inputs");
+             let render = input.frame.render;
+             // At most 240 cells a side, so the sums of squares stay inside u32.
+@@ -551,6 +596,12 @@
+             c[20..22].copy_from_slice(&input.frame.motion_scale);
+             c[22] = ground;
+             c[23] = move_px;
++            // E169: the ground part; the display size (for the warp's sampler) and a frame number (the dither's pattern).
++            static FRAME: AtomicU64 = AtomicU64::new(0);
++            c[24..28].copy_from_slice(&part);
++            // SAFETY: a live texture.
++            let desc = unsafe { generated.GetDesc() };
++            c[28..31].copy_from_slice(&[desc.Width as f32, desc.Height as f32, (FRAME.fetch_add(1, Ordering::Relaxed) % 64) as f32]);
+             static ONCE: std::sync::Once = std::sync::Once::new();
+             ONCE.call_once(|| {
+                 // SAFETY: live textures.
+@@ -619,7 +670,7 @@
+         let found = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+         if inputs.is_some() {
+             list.SetComputeRootSignature(&root);
+-            list.SetComputeRoot32BitConstants(0, 24, c.as_ptr().cast(), 0);
++            list.SetComputeRoot32BitConstants(0, 32, c.as_ptr().cast(), 0);
+             list.SetComputeRootDescriptorTable(1, gpu);
+             list.SetPipelineState(&clear);
+             list.Dispatch(1, 1, 1);
+@@ -642,7 +693,7 @@
+         list.OMSetRenderTargets(1, Some(&rtv), false, None);
+         list.SetGraphicsRootSignature(&root);
+         list.SetPipelineState(&pso);
+-        list.SetGraphicsRoot32BitConstants(0, 24, c.as_ptr().cast(), 0);
++        list.SetGraphicsRoot32BitConstants(0, 32, c.as_ptr().cast(), 0);
+         list.SetGraphicsRootDescriptorTable(1, gpu);
+         list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+         // The full display: SV_Position is then the display pixel, the same in S and G.
+@@ -663,17 +714,21 @@
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{DEFAULT_FIND, DEFAULT_SHAPE, Mode, near_depth, parse};
++    use super::{DEFAULT_FIND, DEFAULT_GROUND, DEFAULT_SHAPE, Mode, near_depth, parse};
+ 
+     #[test]
+     fn parses_the_modes() {
+         assert_eq!(parse("1"), Some(Mode::Fixed(DEFAULT_SHAPE)));
+-        assert_eq!(parse("find"), Some(Mode::Find(DEFAULT_FIND)));
+-        assert_eq!(parse("find:10,6,2,0.5"), Some(Mode::Find([10.0, 6.0, 2.0, 0.5, DEFAULT_FIND[4], DEFAULT_FIND[5]])));
+-        assert_eq!(parse("find:10,6,2,0.5,0"), Some(Mode::Find([10.0, 6.0, 2.0, 0.5, 0.0, DEFAULT_FIND[5]])));
+-        assert_eq!(parse("find:10,6,2,0.5,0,0"), Some(Mode::Find([10.0, 6.0, 2.0, 0.5, 0.0, 0.0])));
++        assert_eq!(parse("find"), Some(Mode::Find(DEFAULT_FIND, [0.0; 4])));
++        assert_eq!(parse("find:10,6,2,0.5"), Some(Mode::Find([10.0, 6.0, 2.0, 0.5, DEFAULT_FIND[4], DEFAULT_FIND[5]], [0.0; 4])));
++        assert_eq!(parse("find:10,6,2,0.5,0"), Some(Mode::Find([10.0, 6.0, 2.0, 0.5, 0.0, DEFAULT_FIND[5]], [0.0; 4])));
++        assert_eq!(parse("find:10,6,2,0.5,0,0"), Some(Mode::Find([10.0, 6.0, 2.0, 0.5, 0.0, 0.0], [0.0; 4])));
+         assert_eq!(parse("find:10,6,2,0.5,0,0,1"), None);
+         assert_eq!(parse("find:10,6,2"), None);
++        assert_eq!(parse("find2"), Some(Mode::Find(DEFAULT_FIND, DEFAULT_GROUND)));
++        assert_eq!(parse("find2:1.5,4,0,0"), Some(Mode::Find(DEFAULT_FIND, [1.5, 4.0, 0.0, 0.0])));
++        assert_eq!(parse("find2:1.5,4,0.5,0"), None);
++        assert_eq!(parse("find2:1.5,4"), None);
+         assert_eq!(parse("0.5,0.7,0.2,0.3,0.4"), Some(Mode::Fixed([0.5, 0.7, 0.2, 0.3, 0.4])));
+         assert_eq!(parse("0.5,0.7,0.2,0.3"), None);
+         assert_eq!(parse("0.5,0.7,0,0.3,0.4"), None);
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ -x deps -x local -x target xmem-e163fgb/crates/victory-gpu/src/framegen/gencap.rs xmem-e169fg/crates/victory-gpu/src/framegen/gencap.rs
+--- xmem-e163fgb/crates/victory-gpu/src/framegen/gencap.rs	1970-01-01 01:00:00.000000000 +0100
++++ xmem-e169fg/crates/victory-gpu/src/framegen/gencap.rs	2026-12-10 18:23:34.643460471 +0100
+@@ -0,0 +1,62 @@
++//! Port E169 (copied from E166's `lowres.rs`, diagnostics only): `VICTORY_PORT_FGML_GENCAP=n,...` (with
++//! `VICTORY_CAPTURE`): at those frames the generated picture as shown (with the interface) and the real one after it
++//! are saved as gen-<n>.png / real-<n>.png. The frames must not be captured otherwise (`VICTORY_CAPTURE_FRAMES`,
++//! powers of two): those presents skip frame generation.
++
++use std::sync::OnceLock;
++
++pub(crate) fn wanted(frame: u64) -> bool {
++    static FRAMES: OnceLock<Vec<u64>> = OnceLock::new();
++    FRAMES
++        .get_or_init(|| {
++            std::env::var("VICTORY_PORT_FGML_GENCAP")
++                .unwrap_or_default()
++                .split(',')
++                .filter_map(|n| n.trim().parse().ok())
++                .collect()
++        })
++        .contains(&frame)
++}
++
++type Read = Option<(
++    windows::Win32::Graphics::Direct3D12::ID3D12Resource,
++    windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
++)>;
++
++struct Held(u64, String, Read);
++// SAFETY: D3D12 resources are free-threaded; the rest is plain data.
++unsafe impl Send for Held {}
++
++static HELD: std::sync::Mutex<Vec<Held>> = std::sync::Mutex::new(Vec::new());
++
++/// Read-backs recorded for `frame` into the submission `flight`, saved once it has finished.
++pub(crate) fn hold(flight: u64, frame: u64, generated: Read, real: Read) {
++    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
++    held.push(Held(flight, format!("gen-{frame}"), generated));
++    held.push(Held(flight, format!("real-{frame}"), real));
++}
++
++/// Saves the held read-backs whose submission is at or below `finished`.
++pub(crate) fn save(finished: u64) {
++    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
++    held.retain(|Held(flight, name, read)| {
++        if *flight > finished {
++            return true;
++        }
++        let Some((buffer, footprint)) = read else {
++            return false;
++        };
++        let f = footprint.Footprint;
++        let mut data = std::ptr::null_mut();
++        // SAFETY: the copy's submission finished; the mapping spans the footprint's rows (RGBA8).
++        unsafe {
++            if buffer.Map(0, None, Some(&mut data)).is_ok() {
++                let len = f.RowPitch as usize * f.Height as usize;
++                let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
++                crate::capture::save_as(name, f.Width, f.Height, f.RowPitch as usize, false, rows);
++                buffer.Unmap(0, None);
++            }
++        }
++        false
++    });
++}
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ -x deps -x local -x target xmem-e163fgb/crates/victory-gpu/src/framegen.rs xmem-e169fg/crates/victory-gpu/src/framegen.rs
+--- xmem-e163fgb/crates/victory-gpu/src/framegen.rs	2026-12-10 11:50:01.243493107 +0100
++++ xmem-e169fg/crates/victory-gpu/src/framegen.rs	2026-12-10 18:23:34.643732627 +0100
+@@ -37,6 +37,8 @@
+ 
+ mod slot;
+ pub(crate) mod carmask; // Port E162
++#[cfg(feature = "diagnostics")]
++pub(crate) mod gencap; // Port E169
+ pub(crate) use slot::Trigger;
+ 
+ const DLL: &str = "amd_fidelityfx_framegeneration_dx12.dll";
+diff -ruN -x '*.orig*' -x run.conf -x .cargo -x '.git*' -x .githooks -x .victory-root -x LICENSE -x README.md -x victory.example.toml -x __pycache__ -x deps -x local -x target xmem-e163fgb/crates/victory-gpu/src/host.rs xmem-e169fg/crates/victory-gpu/src/host.rs
+--- xmem-e163fgb/crates/victory-gpu/src/host.rs	2026-12-10 11:50:01.245146752 +0100
++++ xmem-e169fg/crates/victory-gpu/src/host.rs	2026-12-10 18:23:34.645164440 +0100
+@@ -8134,6 +8134,8 @@
+         let copy = &ahead[i].0;
+         let list = &copy.list;
+         fg.marks_landed(i);
++        #[cfg(feature = "diagnostics")]
++        crate::framegen::gencap::save(FINISHED.load(Ordering::Acquire));
+         fg.mark(self, copy, i, 0);
+         if !fg.prepare(swap_chain, &self.device, copy, display, rect, frame) {
+             return None;
+@@ -8300,10 +8302,26 @@
+             tracing::warn!(error = %e, "FidelityFX frame generation (direct): not composed");
+             return None;
+         }
++        // Port E169 (E166's): VICTORY_PORT_FGML_GENCAP: the generated frame as shown and the real one after it.
++        #[cfg(feature = "diagnostics")]
++        let caught = crate::framegen::gencap::wanted(frame).then(|| {
++            let source = D3D12_RESOURCE_STATE_COPY_SOURCE;
++            // SAFETY: an open list; G+U's back buffer and R live through it; R is in REAL_STATE (copy source).
++            unsafe {
++                list.ResourceBarrier(&[transition(&gen_back, present, source)]);
++                let generated = crate::capture::read_back(&self.device, list, &gen_back);
++                list.ResourceBarrier(&[transition(&gen_back, source, present)]);
++                (generated, crate::capture::read_back(&self.device, list, &real))
++            }
++        });
+         fg.mark(self, copy, i, 4);
+         copy.close();
+         let held = fg.take_held();
+         let flown = self.execute_own(copy);
++        #[cfg(feature = "diagnostics")]
++        if let Some((generated, real)) = caught {
++            crate::framegen::gencap::hold(flown, frame, generated, real);
++        }
+         ahead[i].1 = flown;
+         ahead[i].2 = held;
+         #[cfg(feature = "diagnostics")]

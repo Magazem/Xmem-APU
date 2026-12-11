@@ -72,6 +72,6 @@ command -v gnome-session-inhibit >/dev/null || skip "gnome-session-inhibit missi
 # 11. heat, 12. not running already
 for h in /sys/class/hwmon/hwmon*; do case $(cat "$h/name" 2>/dev/null) in k10temp|amdgpu)
   t=$(( $(cat "$h/temp1_input" 2>/dev/null || echo 0)/1000 )); [ "$t" -lt 70 ] || no "the machine is hot ($t C): let it cool below 70 C";; esac; done
-pgrep -f '[v]ictory[.]exe[^ ]* run' >/dev/null && no "the game is already running (stop it first: port-stop.sh)"
+pgrep -f '[v]ictory[-a-z0-9]*[.]exe[^ ]* run' >/dev/null && no "the game is already running (stop it first: port-stop.sh)"
 [ $bad = 0 ] && echo "ready" || echo "NOT ready: fix the !! lines above$([ "$QUICK" = 0 ] && echo ', or send the log bundle (port-logs.sh)')"
 exit $bad

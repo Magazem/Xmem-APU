@@ -15,7 +15,8 @@ PROFILE=diag ./build.sh                          # -> target/x86_64-pc-windows-m
 `setup.sh sdk` downloads Microsoft's CRT and Windows SDK with [xwin](https://github.com/Jake-Shadle/xwin) and asks you to
 accept Microsoft's licence. Nothing from it is shipped. We build with the `diag` profile (release + diagnostics).
 
-Each exe in the kit is one patch chain on a fresh copy of the base tree (apply in this order):
+Each exe in the kit is one patch chain on a fresh copy of the base tree (apply in this order), then `50-menu-caps` on
+every line (F10 menu limits; on the KB/M lines it applies with a 1-line offset):
 
 | Kit file | Start option | Patches after `00-base` |
 |---|---|---|
@@ -27,7 +28,7 @@ Each exe in the kit is one patch chain on a fresh copy of the base tree (apply i
 | `bin/victory-rt-kbm.exe` | `--kbm --rt*` | `10-rt 30-kbm` |
 | `bin/victory-fsr4-kbm.exe` | `--kbm --fsr4` | `20-fsr4 30-kbm` |
 | `bin/victory-fg-kbm.exe` | `--kbm --fg` | `20-fsr4 21-fg 30-kbm` |
-| `bin/victory-fg-carmask.exe` | `--fg-carmask` | `20-fsr4 21-fg 30-kbm 40-carmask` |
+| `bin/victory-fg-carmask.exe` | `--fg-carmask` | `20-fsr4 21-fg 30-kbm 40-carmask 41-carmask10` |
 
 Every patch was made with `diff -ruN` between our real build trees, so the chains give exactly the trees the kit's exes
 were built from. `kit/MANIFEST-SOURCES.txt` lists each exe's sha256.

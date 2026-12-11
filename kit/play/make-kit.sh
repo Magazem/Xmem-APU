@@ -1,5 +1,5 @@
 #!/bin/bash
-# make-kit.sh <out-dir> : build the Xmem-APU kit folder from a working Port machine (the kit10.15 file set).
+# make-kit.sh <out-dir> : build the Xmem-APU kit folder from a working Port machine (the kit10.16 file set).
 # Reads ~/port-linux (exes, RADV, vkd3d, xmem scripts) and this repo (kit/play scripts, README, SETUP, LICENSE, NOTICE).
 # Writes only <out-dir>. Never copies game files, saves, shader caches, the Wine prefix, GE-Proton or third-party DLLs
 # (DXC, dxgi, d3dcompiler_47, FidelityFX: port-install.sh downloads them). Build paths in the binaries are renamed (same
@@ -9,17 +9,17 @@ W=$HOME/port-linux; X=$W/xmem; S=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 [ -e "$O" ] && { echo "$O exists: remove it first"; exit 1; }
 D=$W/diag/victory.exe; M=$O/xmem/deps/mesa-inst
 mkdir -p "$O"/{bin,dlls,play,vkbasalt/layer,xmem/tools,xmem/config} "$M/lib/x86_64-linux-gnu" "$M/share/vulkan/icd.d"
-# exes (play-linux.sh kit10.14/10.15: menu / RT / FSR 4 / FG lines, their KB/M twins, the car mask) = patches/xmem chains (build.md)
+# exes (kit10.16: menu / RT / FSR 4 / FG lines, their KB/M twins, the car mask; each + 50-menu-caps) = patches/xmem chains (build.md)
 while read -r kit src; do cp "$D.$src" "$O/bin/$kit.exe"; done <<'EOF'
-victory menu106-d5f00c45314c
-victory-rt bvhmenu108-1e6589904585
-victory-fsr4 fsr41kit158-9f8ec0137718
-victory-fg fgd158-0474fd5dc745
-victory-kbm kbm160-3cc794f8070c
-victory-rt-kbm bvhkbm161-7d836e7cc798
-victory-fsr4-kbm fsr4kbm161-2fded994ec9e
-victory-fg-kbm fgdkbm161-98ab16f11220
-victory-fg-carmask fgdkbm163b-9e5574b9f09e
+victory menu174-e0934a628f5a
+victory-rt bvhmenu174-984aa42aba29
+victory-fsr4 fsr41kit174-43c77cca948a
+victory-fg fgd174-4882e20e975c
+victory-kbm kbm174-5ca792be0b42
+victory-rt-kbm bvhkbm174-0a8b96e19ff7
+victory-fsr4-kbm fsr4kbm174-b041a27bf2c1
+victory-fg-kbm fgdkbm174-5eb89dfbd9b0
+victory-fg-carmask fgdkbm174cm-4ad8d31c1d71
 EOF
 cp "$W/stepB/radv/libvulkan_radeon.so.e84" "$M/lib/x86_64-linux-gnu/libvulkan_radeon.so"        # patches/mesa 01+02
 cp "$W/stepB/radv/libvulkan_radeon.so.e140" "$M/lib/x86_64-linux-gnu/libvulkan_radeon-rt.so"    # + 03
@@ -31,8 +31,8 @@ cp "$W/stepB/vkd3d/d3d12.dll.e140" "$O/dlls/d3d12.dll"; cp "$W/stepB/vkd3d/d3d12
 cp "$X/run.sh" "$X/env.sh" "$O/xmem/"; cp "$X/tools/play-wine.sh" "$X/tools/port-gtt-guard.sh" "$X/tools/mute.sh" "$O/xmem/tools/"
 cp "$X/config/"* "$O/xmem/config/"; cp "$W/stepB/wine-px" "$O/bin/wine-px"
 cp "$W/vkbasalt/layer/vkBasalt.json" "$O/vkbasalt/layer/vkBasalt.json.in"
-cp "$S"/port-*.sh "$S/port-launcher.py" "$O/play/"
-for f in heat-guard.sh native-keys.txt gi-l0.knobs gi-l2.knobs gi-l3.knobs; do cp "$W/play/$f" "$O/play/"; done
+cp "$S"/port-*.sh "$S/heat-guard.sh" "$S/port-launcher.py" "$O/play/"
+for f in native-keys.txt gi-l0.knobs gi-l2.knobs gi-l3.knobs; do cp "$W/play/$f" "$O/play/"; done
 mkdir -p "$O/play/keys"; cp "$W/play/keys/"*.png "$O/play/keys/"
 cp "$REPO/README.md" "$REPO/SETUP.md" "$REPO/LICENSE" "$REPO/NOTICE.md" "$REPO/kit/setup.sh" "$O/"
 [ -s "$W/e124/game-sha256.txt" ] && cp "$W/e124/game-sha256.txt" "$O/play/"   # port-check.sh: is it the known game version

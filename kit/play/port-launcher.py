@@ -19,7 +19,7 @@ PLAY = os.path.join(HERE, "port-play.sh")   # the portable kit (Xmem-APU)
 STOP = os.path.join(HERE, "port-stop.sh")
 CONF = os.path.join(os.path.dirname(HERE), "port-launcher.json")   # inside the kit folder
 RUNLOG = os.path.join(os.path.dirname(HERE), "logs", "launcher-last.txt")   # play-linux.sh's messages of the last start
-GAME = r"[v]ictory[.]exe[^ ]* run"   # the game itself (not a shell that names it)
+GAME = r"[v]ictory[-a-z0-9]*[.]exe[^ ]* run"   # the game itself (not a shell that names it)
 
 # key, title, section, column, [(value, button text, what it means, measured cost)]
 # Costs: frames per second against the default on our Radeon 880M, from the notes named; "" = no cost; "?" = not measured.
@@ -86,7 +86,7 @@ CHOICES = [
     ("fg", "Frame generation (test)", "Performance", 0, [
         ("off", "Off", "Default.", ""),
         ("on", "On", "Smoother: about 1.7x the frames shown (real frames -14 %), ~45-50 ms more input lag. Trails behind fast-moving cars at a Radeon 880M's ~15-22 real fps (AMD needs 30+). The counter shows shown + real fps.", "-14 %"),
-        ("carmask", "On + car mask (test)", "On, and in a car the real picture is blended in softly around your car, so its edges leave no trail; the area is found each frame and follows the car in turns and side views (none while the car stands still). Off on foot. Turns on the mouse & keyboard engine (it tells the game's seat).", "-14 %")]),
+        ("carmask", "On + car mask (test)", "On, and in a car the real picture is used around your car and on the road under and behind it, so the car leaves no trail or second bumper; the area is found each frame and follows the car in turns and side views (none while the car stands still). Off on foot. Turns on the mouse & keyboard engine (it tells the game's seat).", "-14 %")]),
     ("panel", "Frame-rate panel", "Performance", 0, [
         ("off", "Hidden", "Default. F3 shows it during play.", ""),
         ("small", "Small", "A small panel at the top left from the start; F3 hides it.", ""),
@@ -190,23 +190,42 @@ HOTKEY_BASE = "org.gnome.settings-daemon.plugins.media-keys"
 HOTKEY_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/xmem-apu-close/"
 
 
+def _key(b):
+    """A GNOME accelerator in one spelling: '<Ctrl><Alt>Q' and '<Control><Alt>q' are the same key."""
+    import re
+    mods = sorted({{"ctrl": "control", "primary": "control"}.get(m.lower(), m.lower()) for m in re.findall(r"<([^>]+)>", b)})
+    return "".join(f"<{m}>" for m in mods) + re.sub(r"<[^>]+>", "", b).lower()
+
+
 def set_hotkey(binding):
-    """The close-game key as a GNOME custom shortcut (as keys/install-shortcut.sh does for F1); '' removes it."""
+    """The close-game key as a GNOME custom shortcut; '' removes it. Only our own entry (HOTKEY_PATH) is ever written or
+    removed; a key another custom shortcut already has is not taken. Returns a line for the user (or '')."""
     import ast
     try:
-        cur = subprocess.run(["gsettings", "get", HOTKEY_BASE, "custom-keybindings"], capture_output=True, text=True).stdout.strip()
-        paths = [] if cur.startswith("@as") or not cur else [p for p in ast.literal_eval(cur) if p != HOTKEY_PATH]
+        cur = subprocess.run(["gsettings", "get", HOTKEY_BASE, "custom-keybindings"], capture_output=True, text=True, check=True).stdout.strip()
+        paths = [] if cur.startswith("@as") or not cur else list(ast.literal_eval(cur))
         one = f"{HOTKEY_BASE}.custom-keybinding:{HOTKEY_PATH}"
         if binding:
+            for p in paths:
+                if p == HOTKEY_PATH:
+                    continue
+                other = subprocess.run(["gsettings", "get", f"{HOTKEY_BASE}.custom-keybinding:{p}", "binding"], capture_output=True, text=True).stdout.strip().strip("'")
+                if other and _key(other) == _key(binding):
+                    name = subprocess.run(["gsettings", "get", f"{HOTKEY_BASE}.custom-keybinding:{p}", "name"], capture_output=True, text=True).stdout.strip().strip("'")
+                    return f"close-game key NOT set: {binding} is already your shortcut '{name}' (pick another key)"
             subprocess.run(["gsettings", "set", one, "name", "Xmem-APU close game"], check=True)
             subprocess.run(["gsettings", "set", one, "command", STOP], check=True)
             subprocess.run(["gsettings", "set", one, "binding", binding], check=True)
-            paths.append(HOTKEY_PATH)
-        else:
-            subprocess.run(["gsettings", "reset-recursively", one])
-        subprocess.run(["gsettings", "set", HOTKEY_BASE, "custom-keybindings", str(paths)], check=True)
-    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+            if HOTKEY_PATH not in paths:
+                subprocess.run(["gsettings", "set", HOTKEY_BASE, "custom-keybindings", str(paths + [HOTKEY_PATH])], check=True)
+            return ""
+        if HOTKEY_PATH in paths:
+            subprocess.run(["gsettings", "set", HOTKEY_BASE, "custom-keybindings", str([p for p in paths if p != HOTKEY_PATH])], check=True)
+        subprocess.run(["gsettings", "reset-recursively", one])
+        return ""
+    except (OSError, ValueError, SyntaxError, subprocess.CalledProcessError) as e:
         print("close-game key not set:", e, file=sys.stderr)
+        return f"close-game key not set: {e}"
 
 
 CSS = b"""
@@ -417,7 +436,9 @@ class Launcher:
             self.s[key] = value
             self.presets.set_active(-1)
             if key == "hotkey":
-                set_hotkey(value)
+                said = set_hotkey(value)
+                if said:
+                    self.msg.set_text(said)
             self.refresh()
 
     def on_quick(self, _b, name):
@@ -532,7 +553,9 @@ def main():
             ui.win.show_all()
             GLib.timeout_add_seconds(2, ui.tick)
             if ui.data["last"].get("hotkey"):
-                set_hotkey(ui.data["last"]["hotkey"])   # keep the shortcut as chosen (e.g. after the classic launcher)
+                said = set_hotkey(ui.data["last"]["hotkey"])   # keep the shortcut as chosen (e.g. after the classic launcher)
+                if said:
+                    ui.msg.set_text(said)
         ui.win.present()
         if "--play-last" in cmdline.get_arguments()[1:]:
             ui.on_play()

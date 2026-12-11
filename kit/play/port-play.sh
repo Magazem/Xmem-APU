@@ -1,9 +1,10 @@
 #!/bin/bash
 # port-play.sh [--safe] [--seriess|--seriesx|--seriesx-mem|--seriesx4k] [--fsr4] [--scale=S] [--lod=L] [--sharpen=off|S] [--textures=auto|1024|2048|4096]
 #   [--gi=0|1|2|3] [--rt] [--windowed] [--native] [--mouse=S] [--invert-y] [--light=A] [--panel=off|small|full] [--output=native|WxH]
-#   [--no-flickerfix] [--no-hangfix] [--no-feed] [--no-cube-fix] [--fg] [--fg-carmask[=find|1|cx,cy,rx,ry,f]] [--kbm] [--mouse-camera=direct|stick]
+#   [--no-flickerfix] [--no-hangfix] [--no-feed] [--no-cube-fix] [--fg] [--fg-carmask[=find2:w,h,d,warp|find|1|cx,cy,rx,ry,f]] [--kbm] [--mouse-camera=direct|stick]
 #   [--rt-lite|--rt-fast|--rt-full] [--prompts=auto|keyboard|xbox|playstation] [--keys=larp|kit] [--no-mq] [--print]
-# The portable kit's start (kit10.15): kit10.14's game line + --seriesx-mem (play-linux.sh, its current lines only) with
+# The portable kit's start (kit10.16): kit10.14's game line + --seriesx-mem + F10 menu limits and the menu crash retry
+# (play-linux.sh kit10.22, its current lines only) with
 # kit-relative paths and memory settings derived from this machine (port-env.sh). No mounts, no save seeding, no power changes
 # (the machine's own limits stay), no kit restore. Layout and first start: README.md. Settings as in PLAY-LINUX.md, except:
 #   profile   : the machine's default (port-env.sh: Series S on 32 GB; Series X + more memory on 48 GB or more and on gfx1151)
@@ -31,7 +32,7 @@ for a in "$@"; do case $a in
   --print) PRINT=1;; --no-hangfix) HANGFIX=0;; --no-feed) FEED=0;; --gi=*) GI=${a#*=};; --rt) RT=1;;
   --scale=*) SCALE=${a#*=};; --lod=*) LODV=${a#*=};; --sharpen=*) SHARP=${a#*=};; --textures=*) TEX=${a#*=};;
   --no-flickerfix) FLICKER=0;; --flickerfix) FLICKER=1;; --windowed) FULL=0;; --native) NATIVE=1;; --fullscreen) FULL=1;;
-  --no-cube-fix) NCUBE=0;; --fg) FSR=4; FG=1;; --fg-carmask) FSR=4; FG=1; KB=1; CARM=find;; --fg-carmask=*) FSR=4; FG=1; KB=1; CARM=${a#*=};; --kbm) KB=1;; --mouse-camera=*) MCAM=${a#*=};;
+  --no-cube-fix) NCUBE=0;; --fg) FSR=4; FG=1;; --fg-carmask) FSR=4; FG=1; KB=1; CARM=find2:1.3,3,0,0.5;; --fg-carmask=*) FSR=4; FG=1; KB=1; CARM=${a#*=};; --kbm) KB=1;; --mouse-camera=*) MCAM=${a#*=};;
   --rt-fast) RT=1; RTFAST=1;; --rt-lite) RT=1; RTFAST=1; RTLITE=1;; --rt-full) RT=1; RTFULL=1;; --prompts=*) PROMPTS=${a#*=};; --keys=*) KEYS=${a#*=};;
   --no-mq) MQ=0;; --power=*) ;;   # --power: the launcher's row; the kit never changes power limits
   *) fail "unknown option $a";; esac; done
@@ -106,12 +107,12 @@ ARGS+=(VICTORY_SHADER_OPT=127 RADV_PORT_VEC_ROBUST=1 VICTORY_RECORD_PLACES=2 VIC
 [ "$CAPS" != none ] && ARGS+=(VICTORY_CARD_BUDGET_MB=$CAPS)   # the Series S cap, where play-linux.sh has 10240
 ARGS+=(VICTORY_PORT_BAKE_ALL=1 VICTORY_PORT_CB_DWORDS=1)
 [ "$FSR" = 0 ] && ARGS+=(VICTORY_PLACED_COPIED=1)
-[ "$PROF" = seriesx ] && ARGS+=(CONSOLE=series-x VICTORY_OUTPUT=1920x1080 VICTORY_PORT_X_UI_BASE=3840x2160)
+[ "$PROF" = seriesx ] && ARGS+=(CONSOLE=series-x VICTORY_OUTPUT=$([ "$OUT" = native ] && echo 1920x1080 || echo "$OUT") VICTORY_PORT_X_UI_BASE=3840x2160)
 [ "$PROF" = seriesx4k ] && ARGS+=(CONSOLE=series-x)
 [ "$PROF" != seriess ] && [ "$CAP" != none ] && ARGS+=(VICTORY_CARD_BUDGET_MB=$CAP)
 [ "$XMEM" = 1 ] && ARGS+=(RADV_PORT_APU_BUDGET=1)   # --seriesx-mem (E144)
 [ "$FSR" = 4 ] && ARGS+=(VICTORY_PLACED_COPIED=1 VICTORY_PORT_FSR31=41 VICTORY_FIDELITYFX_DIR="$(win "$K/fsr")" FSR4_UPGRADE=1)
-ARGS+=(VICTORY_RECORD_HINT=1)
+ARGS+=(VICTORY_RECORD_HINT=1 VICTORY_WARM_JOBS=2)   # pipeline make with 2 processes: 4 or 10 reached Tctl 98 C in seconds even on 'balanced' (E175)
 [ "$GI" != 1 ] && ARGS+=(VICTORY_E88_KNOBS="Z:$P/gi-l$GI.knobs")
 [ "$FEED" = 1 ] && ARGS+=(VICTORY_E86_FEED=1 VKD3D_SWAPCHAIN_LATENCY_FRAMES=2)
 [ "$NCUBE" = 1 ] && ARGS+=(VICTORY_PORT_NEUTRAL_CUBE=1)
@@ -130,6 +131,7 @@ ARGS+=(VICTORY_PORT_RT_EVERY=$SLOW:2)
 [ "$MOUSE" != 1.0 ] && ARGS+=(VICTORY_MOUSE_SENS=$MOUSE)
 [ "$INVERT" = 1 ] && ARGS+=(VICTORY_MOUSE_INVERT_Y=1)
 ARGS+=(VICTORY_PORT_MENU="$(win "$DATA/port-menu.txt")" VICTORY_PORT_FIRSTPERSON=1)   # F10 menu (its choices in data/), F7 first person
+PMF=$DATA/port-menu.txt; MOK=$DATA/port-menu-ok.txt; PMS=; [ -s "$PMF" ] && case "${EXTRA:-}" in *VICTORY_PORT_MENU=*) ;; *) PMS=$(md5sum < "$PMF" | cut -c1-8);; esac   # md5 of the menu file this start boots with; MOK = the one the last good start booted with
 [ "$KB" = 1 ] && ARGS+=(VICTORY_MOUSE_CAMERA=$MCAM VICTORY_MAP_MOUSE=full VICTORY_VEHICLE_AUTO_CENTER=auto)
 ARGS+=(VICTORY_PROMPTS=$PROMPTS)
 if [ "$SHARP" != off ]; then   # CAS sharpening by vkBasalt (the layer json is written by port-install.sh)
@@ -140,7 +142,7 @@ if [ "$SHARP" != off ]; then   # CAS sharpening by vkBasalt (the layer json is w
   else say "sharpening (vkBasalt) not available: playing without it"; SHARP=off; fi
 fi
 read -ra XA <<< "${EXTRA:-}"; ARGS+=("${XA[@]}")
-{ echo "start $(date -Is) portable kit10.15 gpu=${PE_GFX:-?} vram=$PE_VRAM gtt=$PE_GTT ram=$PE_RAM$([ -n "$PE_SIM" ] && echo ' SIMULATED') profile=$PROF xmem=$XMEM cap=$CAP safe=$SAFE addr=$ADDR fsr=$FSR fg=$FG kbm=$KB carmask=$CARM card=$CARD feed=$FEED gi=$GI rt=$RT scale=$SCALE lod=$LODV sharpen=$SHARP textures=$TEX fullscreen=$FULL native=$NATIVE mouse=$MOUSE invert_y=$INVERT light=$AMB panel=$PANEL output=$OUT exe=$(sha256sum "$EXE" 2>/dev/null | cut -c1-12)"; printf '%s\n' "${ARGS[@]}"; } > "$L/settings.txt"
+{ echo "start $(date -Is) portable kit10.16 gpu=${PE_GFX:-?} vram=$PE_VRAM gtt=$PE_GTT ram=$PE_RAM$([ -n "$PE_SIM" ] && echo ' SIMULATED') profile=$PROF xmem=$XMEM cap=$CAP safe=$SAFE addr=$ADDR fsr=$FSR fg=$FG kbm=$KB carmask=$CARM card=$CARD feed=$FEED gi=$GI rt=$RT scale=$SCALE lod=$LODV sharpen=$SHARP textures=$TEX fullscreen=$FULL native=$NATIVE mouse=$MOUSE invert_y=$INVERT light=$AMB panel=$PANEL output=$OUT exe=$(sha256sum "$EXE" 2>/dev/null | cut -c1-12)"; printf '%s\n' "${ARGS[@]}"; } > "$L/settings.txt"
 if [ "$PRINT" = 1 ]; then
   echo "machine: ${PE_GFX:-?}, carve-out $PE_VRAM MiB, GTT $PE_GTT MiB, RAM $PE_RAM MiB$([ -n "$PE_SIM" ] && echo ' (SIMULATED)'); profile $PROF$([ "$XMEM" = 1 ] && echo ' + more memory'), card cap $CAP$([ "$SAFE" = 1 ] && echo ', SAFE MODE')"
   echo "exe: $EXE"; echo "lighting quality: level $GI$([ "$GI" != 1 ] && echo " (play/gi-l$GI.knobs)")$([ "$RT" = 1 ] && echo ", ray tracing on")"
@@ -148,13 +150,19 @@ if [ "$PRINT" = 1 ]; then
   exit 0
 fi
 
+# shader translation and pipeline make are compile-like CPU loads: on 'performance' Tctl hit 96-98 C at once (heat guard kill, E175).
+# A 'performance' power mode is set to 'balanced' until the pipelines are made, then back (no root: the desktop user may switch it).
+PPF=; PW=; pp_restore() { [ -n "$PPF" ] && [ ! -e "$L/.pp-back" ] && powerprofilesctl set "$PPF" 2>/dev/null && say "power mode back to $PPF"; PPF=; }
+if [ "$(powerprofilesctl get 2>/dev/null)" = performance ]; then
+  if powerprofilesctl set balanced 2>/dev/null; then PPF=performance; trap pp_restore EXIT; say "power mode 'balanced' while shaders and pipelines are made (yours, 'performance', comes back after)"
+  else say "power mode stays 'performance' (could not switch): the first starts run hot"; fi; fi
 # first start on this chip: the shaders are translated, then every pipeline is made before the window opens (xmem README)
 FIRST=0; [ -s "$CACHE/cache/pipelines/known-pipelines.bin" ] || FIRST=1
 if [ "$FIRST" = 1 ] && [ ! -d "$CACHE/cache/shaders" ]; then
   say "FIRST START on this machine: translating the game's shaders (about a minute; log $L/shaders.log)"
   "$XM/run.sh" shaders "${ARGS[@]}" < /dev/null > "$L/shaders.log" 2>&1 || fail "shader translation failed: see $L/shaders.log (port-logs.sh packs it)"
 fi
-[ "$FIRST" = 1 ] && say "FIRST START: then the game's first ~2,700 pipelines are made for this graphics chip (~4 min on a Radeon 880M). This session writes down the rest: the NEXT start makes them once (~90,000, ~25 min; progress shown). Later starts take about a minute."
+[ "$FIRST" = 1 ] && say "FIRST START: then the game's first ~2,700 pipelines are made for this graphics chip (~7 min on a Radeon 880M). This session writes down the rest: the NEXT start makes them once (~90,000, ~30 min; progress shown). Later starts take about a minute."
 progress() {   # victory warm: '<N> to make' (warm.rs:91), then '<n> of <N>, <t> s' (warm.rs:144)
   local last= line n N t; while sleep 30; do
     line=$(grep -aE '^[0-9]+ of [0-9]+, [0-9]+ s$' "$L/stderr.log" 2>/dev/null | tail -1); [ -n "$line" ] && [ "$line" != "$last" ] || continue
@@ -166,24 +174,37 @@ MQ0=; mq_restore() { [ -n "$MQ0" ] && pw-metadata -n settings 0 clock.min-quantu
 if [ "$MQ" != 0 ]; then MQ0=$(pw-metadata -n settings 0 clock.min-quantum 2>/dev/null | grep -oP "value:'\K[0-9]+")
   [ -n "$MQ0" ] && pw-metadata -n settings 0 clock.min-quantum "$MQ" >/dev/null 2>&1 || MQ0=; fi
 bash "$P/heat-guard.sh" 86400 "$L/heat.txt" < /dev/null & HG=$!
+# the user's power mode back as soon as the pipelines are made (victory warm: '<n> made in <t> s', prepared.rs)
+[ -n "$PPF" ] && ( until grep -aqE '^[0-9]+ made in [0-9]+ s' "$L/stderr.log" 2>/dev/null; do sleep 2; done
+  powerprofilesctl set "$PPF" 2>/dev/null && touch "$L/.pp-back" && say "pipelines made: power mode back to $PPF" ) < /dev/null & PW=$!
 progress & PR=$!   # any start with pipelines to make (the second start makes the ~90,000 the first one wrote down)
 CR=$K/crashes/$stamp; CDP=$PE_CARD/devcoredump/data   # GPU reset dumps (root only: kept only when sudo -n works)
 ( last=; while sleep 10; do [ -e "$CDP" ] || continue; t=$(sudo -n head -5 "$CDP" 2>/dev/null | grep -m1 '^time:'); [ -n "$t" ] && [ "$t" != "$last" ] || continue
     mkdir -p "$CR"; f=$CR/coredump-$(date +%H%M%S); sudo -n cat "$CDP" > "$f.txt" 2>/dev/null; last=$t; done ) < /dev/null > /dev/null 2>&1 & CW=$!
-trap 'echo; say "stopping"; "$P/port-stop.sh" >/dev/null; mq_restore' INT TERM HUP
+trap 'echo; say "stopping"; "$P/port-stop.sh" >/dev/null; mq_restore; pp_restore' INT TERM HUP
 say "starting $PROF$([ "$XMEM" = 1 ] && echo ' + more memory')$([ "$SAFE" = 1 ] && echo ' in SAFE MODE'): picture $SCALE, textures $TEX, lighting level $GI, card cap $CAP, $([ "$FULL" = 1 ] && echo 'full screen' || echo 'in a window'). Log: $L"
 INH=(); command -v gnome-session-inhibit >/dev/null && INH=(gnome-session-inhibit --inhibit idle --reason "Port: playing")
 "${INH[@]}" "$XM/run.sh" play "${ARGS[@]}" < /dev/null > "$L/stderr.log" 2>&1; rc=$?
-trap - INT TERM HUP; mq_restore
+trap - INT TERM HUP; mq_restore; kill $PW 2>/dev/null; pp_restore
 "$P/port-stop.sh" >/dev/null; kill $HG $CW $PR 2>/dev/null
 echo "ended $(date -Is) rc=$rc" >> "$L/settings.txt"
 find "$DATA/7952987A/temp" -name '*.crash.log' -newer "$L/.t0" -exec cp {} "$L/" \; 2>/dev/null
 journalctl -k -b --since "@$t0" --no-pager 2>/dev/null | grep -iE 'amdgpu|gpu reset|ring .* timeout' | tail -80 > "$L/dmesg-amdgpu.txt"
 grep -qiE 'ring .* timeout' "$L/dmesg-amdgpu.txt" && say "a GPU reset happened during this session (kept in $L; port-logs.sh packs it)"
-grep -q killing "$L/heat.txt" 2>/dev/null && say "the HEAT GUARD closed the game: $(grep -m1 killing "$L/heat.txt")"
+grep -q killing "$L/heat.txt" 2>/dev/null && say "the HEAT GUARD closed the game: $(grep -m1 killing "$L/heat.txt")$(grep -aqE '^[0-9]+ made in [0-9]+ s' "$L/stderr.log" || echo '. It happened while pipelines were made: the ones made are kept, start again to go on')"
 grep -q '^stopped: the card driver' "$L/stderr.log" && say "the MEMORY GUARD closed the game ($(grep -m1 '^stopped: the card driver' "$L/stderr.log" | cut -c1-120)); try --safe and send the log bundle"
 ls "$L"/*.crash.log >/dev/null 2>&1 && say "the game CRASHED (log copied to $L): restart and load your save; port-logs.sh packs the logs"
 grep -q 'no frame begun' "$L/stderr.log" && say "the game HUNG (report in $L/stderr.log)"
 say "game ended (rc=$rc). Saves: $DATA/7952987A/saves. Log: $L"
+# a crash in the first 3 min of a start whose F10 menu file differs from the one the last good start (>= 60 s, no crash log)
+# booted with -> the file is put aside and the game starts once more without it (some top settings crash the game while it starts)
+if [ -n "$PMS" ]; then el=$(( $(date +%s) - t0 )); cl=$(ls "$L"/*.crash.log 2>/dev/null | head -1)
+  if [ -z "$cl" ] && [ "$el" -ge 60 ]; then echo "$PMS" > "$MOK.tmp" && mv "$MOK.tmp" "$MOK"
+  elif [ -n "$cl" ] && [ "$el" -lt 180 ] && [ "$PMS" != "$(cat "$MOK" 2>/dev/null)" ] && [ -z "${PORT_MENU_RETRY:-}" ] && [ -f "$PMF" ]; then
+    A=$PMF.crash-$(date +%Y%m%d-%H%M%S); mv "$PMF" "$A"; echo "menu retry: crash after $el s with new F10 menu settings, $PMF -> $A" >> "$L/settings.txt"
+    say "!! the game CRASHED while starting with your new F10 menu settings: they are put aside ($A); starting again ONCE with the game's own settings (F10 can set them again)"
+    pp_restore; sleep 5; PORT_MENU_RETRY=1 exec bash "$0" "$@"
+  fi
+fi
 [ -t 0 ] && read -rp "Press Enter to close." _
 exit 0

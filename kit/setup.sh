@@ -5,7 +5,7 @@
 # Run again at any time (after a reboot it continues where it stopped). Without a kit next to it (e.g.
 # bash <(curl -fsSL .../setup.sh)) it first downloads the kit into <--into, default ~>/xmem-apu-kit. Manual steps: SETUP.md.
 set -u
-KITVER=10.15; REPO=Magazem/Xmem-APU; PV=GE-Proton11-16
+KITVER=10.16; REPO=Magazem/Xmem-APU; PV=GE-Proton11-16
 PSHA=ea6d7c8b0f9f1bda56d89887674491cdf23f197b23be6c559e932469c47216dd321ca2bc7d12d4f63bc985e2e9b390464749bbb421b7d30026fa4b8fda264822
 say() { echo "== $*"; }; fail() { echo "!! $*"; exit 1; }
 ask() { local a; { read -rp "$1" a < /dev/tty; } 2>/dev/null || { a=${2:-}; echo "(no terminal: '$a')" >&2; }; echo "$a"; }   # $2 = answer without a terminal
@@ -86,7 +86,8 @@ fi
 # 5. install (writes only inside the kit + menu entries) and check
 say "installing"; bash "$P/port-install.sh" --game="$GAME" --proton="$PROTON" --cache="$CACHE" < /dev/null
 [ $? = 0 ] || fail "not ready yet: fix the !! lines above, then run setup.sh again"
+p=$(powerprofilesctl get 2>/dev/null) && say "power mode now: $p. The first two starts make the game's pipelines at full CPU load: the kit uses 'balanced' for that (from 'performance') and puts yours back; if the heat guard stops a start, start again (made pipelines are kept)"
 say "ready. Start with the menu entry 'Port: play' or: bash $P/port-play.sh (options: SETUP.md section 8)"
-say "first start ~6 min; the SECOND start makes ~90,000 pipelines once (~25 min on an 880M); later starts about a minute"
+say "first start ~10 min; the SECOND start makes ~90,000 pipelines once (~30 min on an 880M); later starts about a minute"
 [ $START = 1 ] && case $(ask "Start the game now? [Y/n] " n) in [nN]*) ;; *) exec bash "$P/port-play.sh";; esac
 exit 0

@@ -3,6 +3,7 @@
 A compatibility layer on Linux for AMD Ryzen AI APUs (shared CPU/GPU memory), based on
 [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem). It is upstream xmem plus our patches for
 small-memory, unified-memory machines, a patched RADV (Mesa) and vkd3d-proton, and scripts that set it all up.
+Current kit: **10.16**.
 
 You need your own copy of the game supported by upstream VIctory-xmem. **No game files, saves or shader caches are
 included or downloaded.**
@@ -17,6 +18,7 @@ kernel 7.0, GNOME, GE-Proton11-16. Other RDNA3/3.5 APUs (780M, 890M, 8060S) shou
   Machines with 48 GB or more get larger budgets and start on Series X with more memory **[untested on real big hardware]**.
 - Options: AMD FSR 4 upscaling, FSR 3.1 frame generation, ray tracing (full or lite), keyboard + mouse engine
   with direct mouse camera, keyboard button prompts, an in-game F10 menu and F7 first-person view.
+  F10 limits: sun and local shadows stop at high (ultra crashes the game while it starts), draw distances at 2.
 - A heat guard (closes the game above 90 C), save backups before each start, a log bundle for bug reports.
 
 ## Results (Radeon 880M, Series S, 1080p output, render scale 0.5)
@@ -39,8 +41,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Magazem/Xmem-APU/main/kit/se
 (or download the kit from Releases, unpack it, `bash xmem-apu-kit/setup.sh`). It installs what is missing, does the
 root steps only if your machine needs them (one sudo prompt, maybe one reboot: then run it again), downloads
 GE-Proton11-16, finds the game folder and starts the game. Then play with the menu entry "Port: play".
-**Start times (880M):** first start ~6 min (shader translation + ~2,700 pipelines; it writes down the rest); the
-**second start makes those ~90,000 pipelines once (~25 min, progress shown)**; later starts ~1 min.
+**Start times (880M):** first start ~10 min (shader translation + ~2,700 pipelines; it writes down the rest); the
+**second start makes those ~90,000 pipelines once (~30 min, progress shown)**; later starts ~1 min. While pipelines are
+made the kit switches a 'performance' power mode to 'balanced' and back; if the heat guard stops a start, start again.
 
 Details, options and troubleshooting: [SETUP.md](SETUP.md).
 

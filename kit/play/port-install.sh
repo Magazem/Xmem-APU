@@ -4,7 +4,8 @@
 #   xmem/run.conf (GAME, PROTON, WINE_PX), port.conf (PORT_CACHE), the RADV driver list (library_path = this kit), the vkBasalt
 #   layer list (Proton's libvkbasalt.so), a fresh Wine prefix (wineboot -u as xmem's setup.sh step_prefix) + the 4 DLLs.
 # Downloads (once, sha256-checked, the pins of xmem's setup.sh): DXC, DXVK's dxgi.dll, d3dcompiler_47.dll, AMD FidelityFX DLLs.
-# The game folder is only checked for two files, never written. --undo removes all of the above; saves (data/), the shader
+# The game folder is only checked for two files, never written. --undo removes all of the above and the launcher's own
+# close-game key (GNOME custom shortcut 'xmem-apu-close'; no other shortcut is touched); saves (data/), the shader
 # cache and logs stay (delete the kit folder for those).
 set -u
 P=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); K=${PORT_KIT:-$(dirname "$P")}; XM=$K/xmem
@@ -13,9 +14,13 @@ ICD=$XM/deps/mesa-inst/share/vulkan/icd.d/radeon_icd.x86_64.json; VKJ=$K/vkbasal
 SO=$XM/deps/mesa-inst/lib/x86_64-linux-gnu/libvulkan_radeon.so; ICDRT=${ICD%.x86_64.json}-rt.x86_64.json; ICDMEM=${ICD%.x86_64.json}-mem.x86_64.json
 fail() { echo "!! $*"; exit 1; }
 if [ "${1:-}" = --undo ]; then
-  pgrep -f '[v]ictory[.]exe[^ ]* run' >/dev/null && fail "the game runs: stop it first (port-stop.sh)"
+  pgrep -f '[v]ictory[-a-z0-9]*[.]exe[^ ]* run' >/dev/null && fail "the game runs: stop it first (port-stop.sh)"
+  HB=org.gnome.settings-daemon.plugins.media-keys; HP=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/xmem-apu-close/
+  cur=$(gsettings get $HB custom-keybindings 2>/dev/null)   # the launcher's close-game key: only our own entry, never another shortcut
+  case $cur in *"'$HP'"*) gsettings set $HB custom-keybindings "$(python3 -c 'import ast,sys; print([p for p in ast.literal_eval(sys.argv[1]) if p != sys.argv[2]])' "$cur" "$HP")" &&
+    gsettings reset-recursively "$HB.custom-keybinding:$HP" && echo "== removed the launcher's close-game key (its own GNOME shortcut only)";; esac
   rm -f "$APPS"/port-kit-{play,safe,stop,logs,launcher}.desktop "$XM/run.conf" "$K/port.conf" "$ICD" "$ICDRT" "$ICDMEM" "$VKJ" "$K/install-wine.log"; rm -rf "$PFX"
-  echo "undone: menu entries, settings, driver lists and the Wine prefix removed. Kept: $K/data (saves), the shader cache, $K/logs"; exit 0
+  echo "undone: menu entries, close-game key, settings, driver lists and the Wine prefix removed. Kept: $K/data (saves), the shader cache, $K/logs"; exit 0
 fi
 GAME=; PROTON=; CACHE=
 for a in "$@"; do case $a in --game=*) GAME=${a#*=};; --proton=*) PROTON=${a#*=};; --cache=*) CACHE=${a#*=};; *) fail "unknown option $a";; esac; done

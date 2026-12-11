@@ -1,0 +1,37 @@
+--- a/crates/victory-hle/src/port_menu.rs
++++ b/crates/victory-hle/src/port_menu.rs
+@@ -82,6 +82,16 @@
+ const QUALITY: &[(&str, f64)] = &[("low", 0.0), ("medium", 1.0), ("high", 2.0), ("ultra", 3.0)];
+ const SCALE: &[(&str, f64)] = &[("0.25", 0.25), ("0.5", 0.5), ("0.75", 0.75), ("1", 1.0), ("1.5", 1.5), ("2", 2.0), ("4", 4.0)];
+ 
++/// Port (E174, 12-11): rows whose top choices are not offered: (key, how many of its choices are). Sun and local light
++/// shadows 'ultra' each crash the title while it starts (int3 at victory-image+0x2219650, 3/3 + bisect); 'high' boots.
++/// The distance rows stop at 2: at 4 the owner saw white untextured surfaces. A file value above a cap is taken as the top
++/// offered one (Docs/research/2026-12-10-f10-crash.md).
++const PROVEN: &[(&str, usize)] = &[("sun_shadows", 3), ("local_shadows", 3), ("lod_scale", 6), ("grass_lod", 6), ("texture_distance", 6)];
++
++fn offered(s: &Setting) -> usize {
++    PROVEN.iter().find(|p| p.0 == s.key).map_or(s.choices.len(), |p| p.1)
++}
++
+ const fn row(key: &'static str, label: &'static str, at: usize, kind: Kind, choices: &'static [(&'static str, f64)], now: bool) -> Setting {
+     Setting { key, label, at, kind, choices, now }
+ }
+@@ -186,7 +196,7 @@
+         .iter()
+         .map(|s| {
+             let v = text.lines().find_map(|l| l.trim().strip_prefix(s.key)?.trim_start().strip_prefix('='))?;
+-            s.choices.iter().position(|c| c.0 == v.trim())
++            s.choices.iter().position(|c| c.0 == v.trim()).map(|i| i.min(offered(s) - 1))
+         })
+         .collect()
+ }
+@@ -471,7 +481,7 @@
+                 FP_ON.store(on, Ordering::Release);
+             } else {
+                 let i = st.cursor - fp_row;
+-                let n = SETTINGS[i].choices.len();
++                let n = offered(&SETTINGS[i]);
+                 // None, 0 .. n-1, around.
+                 let at = st.wanted[i].map_or(0, |c| c + 1);
+                 let to = match key {
